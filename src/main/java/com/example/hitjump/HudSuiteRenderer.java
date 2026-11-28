@@ -14,32 +14,55 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 public class HudSuiteRenderer {
-    // Widget IDs shared with HudEditorScreen
+    // Widget IDs shared with HudEditorScreen & FocusArrowsRenderer
     public static final int W_PARODY = 0;
     public static final int W_FPS = 1;
     public static final int W_CPS = 2;
     public static final int W_KEYSTROKES = 3;
     public static final int W_PAPER_DOLL = 4;
-    public static final int W_BEDWARS = 5;
+    public static final int W_COACH_TIMERS = 5;
     public static final int W_SCOREBOARD = 6;
     public static final int W_CHAT = 7;
     public static final int W_TAB = 8;
     public static final int W_KEYSTROKES_MOUSE = 9;
     public static final int W_KEYSTROKES_SPACE = 10;
-    public static final int WIDGET_COUNT = 11;
+    public static final int W_POTIONS = 11;
+    public static final int W_COACH_MICRO = 12;
+    public static final int W_COACH_MACRO = 13;
+    public static final int W_COACH_NEGLECT = 14;
+    public static final int W_COACH_EXPLAIN = 15;
+    public static final int WIDGET_COUNT = 16;
+
+    // Compatibility alias
+    public static final int W_BEDWARS = W_COACH_MACRO;
 
     public static final String[] WIDGET_NAMES = {
             "Parody List", "FPS", "CPS", "Keystrokes", "Paper Doll",
-            "Bedwars Tips", "Scoreboard", "Chat Box", "Tab List",
-            "Keystrokes (Mouse)", "Keystrokes (Space)"
+            "Coach Timers", "Scoreboard", "Chat Box", "Tab List",
+            "Keystrokes (Mouse)", "Keystrokes (Space)", "Potion HUD",
+            "Coach Micro", "Coach Macro", "Neglect Guard", "Coach Explain"
     };
 
-    // Last rendered screen-space bounds {x, y, w, h} for HudEditorScreen hit-testing
+    private static final String[] POTION_NAMES = {
+            "", "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength",
+            "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
+            "Regeneration", "Resistance", "Fire Res", "Water Breathing",
+            "Invisibility", "Blindness", "Night Vision", "Hunger",
+            "Weakness", "Poison", "Wither", "Health Boost", "Absorption", "Saturation"
+    };
+
+    private static final int[] POTION_COLORS = {
+            0xFFFFFF, 0x7CAFC6, 0x788BA3, 0xE6CF4C, 0x7C734B, 0xC84644,
+            0xF84444, 0x7A2424, 0x4BFF6E, 0x9E478C, 0xDF6FBE, 0xB86257,
+            0xF0A646, 0x4E82DB, 0xA8B0C2, 0x626272, 0x5C62E8, 0x7AA672,
+            0x7E847E, 0x68B848, 0x786A66, 0xF88F3E, 0x4A82DF, 0xF84444
+    };
+
     public static final int[][] LAST_BOUNDS = new int[WIDGET_COUNT][4];
 
-    // Live FPS & CPS tracking
     private static final List<Long> leftClickTimes = new ArrayList<Long>();
     private static final List<Long> rightClickTimes = new ArrayList<Long>();
     private static boolean prevLeftMouse = false;
@@ -49,12 +72,11 @@ public class HudSuiteRenderer {
     private static long fpsWindowStartMs = System.currentTimeMillis();
     private static int currentFps = 60;
 
-    // Paper Doll dynamic visibility state
     private static long paperDollActiveUntilMs = 0L;
     private static double prevPlayerX = 0.0D;
     private static double prevPlayerZ = 0.0D;
 
-    // Reflection caches (Java 25-safe)
+    // Reflection caches
     private static boolean optionsSearched = false;
     private static Field optionsObjectField = null;
     private static Field hideGuiField = null;
@@ -70,6 +92,13 @@ public class HudSuiteRenderer {
     private static Object renderManagerObj = null;
     private static Method renderEntityPosYawMethod = null;
 
+    private static boolean potionFieldsSearched = false;
+    private static Field activePotionsMapField = null;
+    private static Field potionIdField = null;
+    private static Field potionDurationField = null;
+    private static Field potionAmpField = null;
+    private static Field potionMaxDurField = null;
+
     private static boolean scoreboardSearched = false;
     private static Field worldScoreboardField = null;
     private static Method sbGetObjSlotMethod = null;
@@ -82,8 +111,7 @@ public class HudSuiteRenderer {
 
     public static void pollInputs() {
         long now = System.currentTimeMillis();
-        boolean left = false;
-        boolean right = false;
+        boolean left = false, right = false;
         try {
             left = Mouse.isButtonDown(0);
             right = Mouse.isButtonDown(1);
@@ -95,6 +123,7 @@ public class HudSuiteRenderer {
         prevRightMouse = right;
         pruneOld(leftClickTimes, now);
         pruneOld(rightClickTimes, now);
+        FocusArrowsRenderer.pollKeybinds(HitJumpConfig.getInstance());
     }
 
     private static void pruneOld(List<Long> list, long now) {
@@ -113,6 +142,8 @@ public class HudSuiteRenderer {
         if (client == null || client.player == null || client.world == null) return;
         if (client.screen instanceof HudEditorScreen) return;
         if (isHudHidden(client)) return;
+
+        NickSpoofer.refreshRealName(client);
 
         int[] scaled = computeScaledResolution(client);
         int sw = scaled[0], sh = scaled[1];
@@ -175,44 +206,295 @@ public class HudSuiteRenderer {
         if (c.fpsHudEnabled || editorMode) renderFps(c);
         if (c.cpsHudEnabled || editorMode) renderCps(c);
         if (c.keystrokesEnabled || editorMode) renderKeystrokes(c, editorMode);
-        if (c.bedwarsTipsEnabled || editorMode) renderBedwarsTips(c, editorMode);
+        if (c.potionHudEnabled || editorMode) renderPotionHud(client, c, editorMode);
+
+        // 5 Modular Coach Boxes
+        if (c.bedwarsTipsEnabled || editorMode) {
+            if (c.coachTimersEnabled || editorMode) renderCoachTimers(c, sw, editorMode);
+            if (c.coachMicroEnabled || editorMode) renderCoachMicro(c, editorMode);
+            if (c.coachMacroEnabled || editorMode) renderCoachMacro(c, editorMode);
+            if (c.coachNeglectEnabled || editorMode) renderCoachNeglect(c, sw, editorMode);
+            if (c.coachExplainEnabled || editorMode) renderCoachExplain(c, sw, editorMode);
+        }
+
         if (c.scoreboardHudEnabled || editorMode) renderScoreboard(client, c, sw, editorMode);
         if (c.chatHudEnabled || editorMode) renderChatBox(c, sh, editorMode);
         if (c.tabHudEnabled || editorMode) renderTabOverlay(client, c, sw, editorMode);
         if (c.paperDollEnabled || editorMode) renderPaperDoll(client, c, editorMode);
+
+        boolean inCombat = (client.player != null && HitJumpMod.getHurtTime(client.player) > 0);
+        FocusArrowsRenderer.render(c, sw, sh, inCombat, editorMode);
     }
 
-    // ---------- Individual HUD Widgets ----------
+    // ---------- Potion Effects HUD ----------
+
+    private static void renderPotionHud(Minecraft client, HitJumpConfig c, boolean editorMode) {
+        List<String> lines = new ArrayList<String>();
+        List<Integer> colors = new ArrayList<Integer>();
+
+        if (client.player != null) {
+            collectActivePotions(client.player, c, lines, colors);
+        }
+
+        if (lines.isEmpty()) {
+            if (!editorMode) {
+                clearBounds(W_POTIONS);
+                return;
+            }
+            lines.add("Speed II  0:42");
+            colors.add(POTION_COLORS[1]);
+            lines.add("Invisibility  0:18");
+            colors.add(POTION_COLORS[14]);
+            lines.add("Jump Boost V  0:07");
+            colors.add(0xFFFF5555);
+        }
+
+        float scale = clampScale(c.potionHudScale);
+        int maxW = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            int lw = getWidth(lines.get(i));
+            if (lw > maxW) maxW = lw;
+        }
+        int padX = 5, padY = 3, step = 11;
+        int localW = maxW + padX * 2 + 5;
+        int localH = lines.size() * step + padY * 2;
+        setBounds(W_POTIONS, c.potionHudX, c.potionHudY, Math.round(localW * scale), Math.round(localH * scale));
+
+        GL11.glPushMatrix();
+        GL11.glTranslatef(c.potionHudX, c.potionHudY, 0.0F);
+        GL11.glScalef(scale, scale, 1.0F);
+        if (c.hudGlowEnabled) {
+            int gCol = resolveColor(c.potionHudColor, c.potionHudChroma, 0);
+            GlowHelper.drawHudPanelGlow(0, 0, localW, localH, gCol, c.hudGlowStrength, c.hudGlowOpacity);
+        }
+        if (c.potionHudBgOpacity > 0) {
+            drawRect(0, 0, localW, localH, c.potionHudBgColor, c.potionHudBgOpacity / 100.0F);
+        }
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            int pRgb = colors.get(i).intValue() & 0xFFFFFF;
+            int yPos = padY + i * step;
+            int textRgb = c.potionHudChroma ? resolveColor(c.potionHudColor, true, i) : (c.potionHudColor & 0xFFFFFF);
+            if (c.potionHudRightAlign) {
+                int lw = getWidth(line);
+                drawRect(localW - 3, yPos, localW - 1, yPos + 8, pRgb, 0.95F);
+                drawText(line, localW - padX - 4 - lw, yPos, 0xFF000000 | textRgb);
+            } else {
+                drawRect(1, yPos, 3, yPos + 8, pRgb, 0.95F);
+                drawText(line, padX + 3, yPos, 0xFF000000 | textRgb);
+            }
+        }
+        GL11.glPopMatrix();
+    }
+
+    private static void collectActivePotions(Object player, HitJumpConfig c, List<String> lines, List<Integer> colors) {
+        ensurePotionMapField(player);
+        if (activePotionsMapField == null) return;
+        try {
+            Object mapObj = activePotionsMapField.get(player);
+            if (!(mapObj instanceof Map)) return;
+            Map rawMap = (Map) mapObj;
+            if (rawMap.isEmpty()) return;
+
+            boolean blinkOn = ((System.currentTimeMillis() / 320L) % 2L) == 0L;
+            Iterator it = rawMap.values().iterator();
+            while (it.hasNext()) {
+                Object eff = it.next();
+                if (eff == null) continue;
+                ensurePotionEffectFields(eff);
+                if (potionIdField == null || potionDurationField == null || potionAmpField == null) continue;
+
+                int id = potionIdField.getInt(eff);
+                int dur = potionDurationField.getInt(eff);
+                int amp = potionAmpField.getInt(eff);
+                boolean isMax = (potionMaxDurField != null && potionMaxDurField.getBoolean(eff)) || dur >= 32000;
+                if (c.potionHudHideInfinite && isMax) continue;
+
+                String name = (id >= 1 && id < POTION_NAMES.length) ? POTION_NAMES[id] : ("Effect " + id);
+                String roman = toRoman(amp + 1);
+                String timeStr = isMax ? "**:**" : formatTicks(dur);
+                boolean low = (!isMax && dur <= 200);
+                String prefix = (low && c.potionHudLowTimeBlink) ? (blinkOn ? "\u00A7c" : "\u00A7e") : "";
+                lines.add(prefix + name + (roman.isEmpty() ? "" : (" " + roman)) + "  \u00A77" + timeStr);
+                int col = (id >= 1 && id < POTION_COLORS.length) ? POTION_COLORS[id] : 0xFFFFFF;
+                colors.add(low ? 0xFF4444 : col);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensurePotionMapField(Object player) {
+        if (potionFieldsSearched || player == null) return;
+        potionFieldsSearched = true;
+        Class<?> livingBase = HitJumpMod.getLivingBaseClass(player);
+        if (livingBase == null) return;
+        try {
+            for (Field f : livingBase.getDeclaredFields()) {
+                if (!Modifier.isStatic(f.getModifiers()) && Map.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    activePotionsMapField = f;
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensurePotionEffectFields(Object eff) {
+        if (potionIdField != null || eff == null) return;
+        try {
+            Field[] fields = eff.getClass().getDeclaredFields();
+            for (int i = 0; i <= fields.length - 6; i++) {
+                if (isInstanceField(fields[i], int.class)
+                        && isInstanceField(fields[i + 1], int.class)
+                        && isInstanceField(fields[i + 2], int.class)
+                        && isInstanceField(fields[i + 3], boolean.class)
+                        && isInstanceField(fields[i + 4], boolean.class)
+                        && isInstanceField(fields[i + 5], boolean.class)) {
+                    potionIdField = fields[i];
+                    potionDurationField = fields[i + 1];
+                    potionAmpField = fields[i + 2];
+                    potionMaxDurField = fields[i + 5];
+                    potionIdField.setAccessible(true);
+                    potionDurationField.setAccessible(true);
+                    potionAmpField.setAccessible(true);
+                    potionMaxDurField.setAccessible(true);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String toRoman(int level) {
+        if (level <= 1) return "";
+        if (level == 2) return "II";
+        if (level == 3) return "III";
+        if (level == 4) return "IV";
+        if (level == 5) return "V";
+        return String.valueOf(level);
+    }
+
+    private static String formatTicks(int ticks) {
+        int totalSec = Math.max(0, ticks / 20);
+        int mins = totalSec / 60;
+        int secs = totalSec % 60;
+        return mins + ":" + (secs < 10 ? "0" : "") + secs;
+    }
+
+    // ---------- 5 Modular Coach Boxes ----------
+
+    private static void renderCoachTimers(HitJumpConfig c, int sw, boolean editorMode) {
+        boolean show = c.bedwarsTipsDemo || editorMode;
+        if (!show) {
+            clearBounds(W_COACH_TIMERS);
+            return;
+        }
+        String strip = "\u00A7bDia I: 18s \u00A77| \u00A7aEm I: 41s \u00A77| \u00A7eTraps: 1 \u00A77| \u00A7fMID";
+        float scale = clampScale(c.coachTimersScale);
+        int w = Math.round((getWidth(strip) + 10) * scale);
+        int drawX = (c.coachTimersX < 0) ? Math.max(4, (sw - w) / 2) : c.coachTimersX;
+        renderPillWidget(W_COACH_TIMERS, strip, drawX, c.coachTimersY, c.coachTimersScale,
+                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity, c);
+    }
+
+    private static void renderCoachMicro(HitJumpConfig c, boolean editorMode) {
+        List<String> lines = new ArrayList<String>();
+        if (c.bedwarsTipsDemo || editorMode) {
+            lines.add("\u00A7c\u00A7l[MICRO] \u00A7fRed (1/2) DC'd -> Base open!");
+            lines.add("\u00A7ePre-Gap vs Blue (Prot II + S1)");
+        }
+        if (lines.isEmpty()) {
+            clearBounds(W_COACH_MICRO);
+            return;
+        }
+        renderLineBoxWidget(W_COACH_MICRO, lines, c.coachMicroX, c.coachMicroY, c.coachMicroScale,
+                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity, c);
+    }
+
+    private static void renderCoachMacro(HitJumpConfig c, boolean editorMode) {
+        List<String> lines = BedwarsAdvisor.getDisplayLines(c);
+        if (lines.isEmpty() && (editorMode || c.bedwarsTipsDemo)) {
+            lines = new ArrayList<String>();
+            lines.add("\u00A7b\u00A7l[MACRO] \u00A7fRush Red OR grab NW Dia (4s)");
+            lines.add("\u00A77Safe fallback: Green Base (Free)");
+        }
+        if (lines.isEmpty()) {
+            clearBounds(W_COACH_MACRO);
+            return;
+        }
+        renderLineBoxWidget(W_COACH_MACRO, lines, c.coachMacroX, c.coachMacroY, c.coachMacroScale,
+                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity, c);
+    }
+
+    private static void renderCoachNeglect(HitJumpConfig c, int sw, boolean editorMode) {
+        if (!c.bedwarsTipsDemo && !editorMode) {
+            clearBounds(W_COACH_NEGLECT);
+            return;
+        }
+        String msg = "\u00A76\u00A7l[NEGLECT] \u00A7fFireball in Slot 8 (Expected 5)";
+        float scale = clampScale(c.coachNeglectScale);
+        int w = Math.round((getWidth(msg) + 10) * scale);
+        int drawX = (c.coachNeglectX < 0) ? Math.max(4, (sw - w) / 2) : c.coachNeglectX;
+        renderPillWidget(W_COACH_NEGLECT, msg, drawX, c.coachNeglectY, c.coachNeglectScale,
+                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity, c);
+    }
+
+    private static void renderCoachExplain(HitJumpConfig c, int sw, boolean editorMode) {
+        boolean held = HitJumpMod.isBindDown(c.coachExplainKeyCode);
+        if (!held && !editorMode) {
+            clearBounds(W_COACH_EXPLAIN);
+            return;
+        }
+        List<String> lines = new ArrayList<String>();
+        lines.add("\u00A7d\u00A7l[WHY / OR TRADE-OFFS]");
+        lines.add("\u00A7aPrimary: \u00A7fRush Red (1 defender DC'd)");
+        lines.add("\u00A7eAlt OR: \u00A7fCollect NW Dia -> Prot II");
+        float scale = clampScale(c.coachExplainScale);
+        int maxW = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            int lw = getWidth(lines.get(i));
+            if (lw > maxW) maxW = lw;
+        }
+        int boxW = Math.round((maxW + 10) * scale);
+        int drawX = (c.coachExplainX < 0) ? Math.max(4, (sw - boxW) / 2) : c.coachExplainX;
+        renderLineBoxWidget(W_COACH_EXPLAIN, lines, drawX, c.coachExplainY, c.coachExplainScale,
+                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity, c);
+    }
+
+    // ---------- Core HUD Widgets ----------
 
     private static void renderFps(HitJumpConfig c) {
-        String text = currentFps + " FPS";
-        renderPillWidget(W_FPS, text, c.fpsX, c.fpsY, c.fpsScale, c.fpsColor, c.fpsChroma, c.fpsBgColor, c.fpsBgOpacity);
+        renderPillWidget(W_FPS, currentFps + " FPS", c.fpsX, c.fpsY, c.fpsScale,
+                c.fpsColor, c.fpsChroma, c.fpsBgColor, c.fpsBgOpacity, c);
     }
 
     private static void renderCps(HitJumpConfig c) {
         int l = leftClickTimes.size();
         int r = rightClickTimes.size();
-        String text;
-        if (c.cpsMode == 1) text = l + " LMB";
-        else if (c.cpsMode == 2) text = r + " RMB";
-        else text = l + " | " + r + " CPS";
-        renderPillWidget(W_CPS, text, c.cpsX, c.cpsY, c.cpsScale, c.cpsColor, c.cpsChroma, c.cpsBgColor, c.cpsBgOpacity);
+        String text = (c.cpsMode == 1) ? (l + " LMB") : (c.cpsMode == 2 ? (r + " RMB") : (l + " | " + r + " CPS"));
+        renderPillWidget(W_CPS, text, c.cpsX, c.cpsY, c.cpsScale,
+                c.cpsColor, c.cpsChroma, c.cpsBgColor, c.cpsBgOpacity, c);
     }
 
     private static void renderPillWidget(int id, String text, int x, int y, int scalePct,
-                                         int textColor, boolean chroma, int bgColor, int bgOpacity) {
+                                         int textColor, boolean chroma, int bgColor, int bgOpacity, HitJumpConfig c) {
+        String safeText = NickSpoofer.sanitize(text);
         float scale = clampScale(scalePct);
         int padX = 5, padY = 3;
-        int localW = getWidth(text) + padX * 2;
+        int localW = getWidth(safeText) + padX * 2;
         int localH = 8 + padY * 2;
         setBounds(id, x, y, Math.round(localW * scale), Math.round(localH * scale));
 
         GL11.glPushMatrix();
         GL11.glTranslatef(x, y, 0.0F);
         GL11.glScalef(scale, scale, 1.0F);
-        if (bgOpacity > 0) drawRect(0, 0, localW, localH, bgColor, bgOpacity / 100.0F);
         int rgb = resolveColor(textColor, chroma, id);
-        drawText(text, padX, padY, 0xFF000000 | rgb);
+        if (c.hudGlowEnabled) {
+            GlowHelper.drawHudPanelGlow(0, 0, localW, localH, rgb, c.hudGlowStrength, c.hudGlowOpacity);
+        }
+        if (bgOpacity > 0) drawRect(0, 0, localW, localH, bgColor, bgOpacity / 100.0F);
+        drawText(safeText, padX, padY, 0xFF000000 | rgb);
         GL11.glPopMatrix();
     }
 
@@ -239,49 +521,42 @@ public class HudSuiteRenderer {
         String rSub = c.keystrokesShowCps ? (rightClickTimes.size() + " CPS") : null;
 
         if (c.keystrokesSplitPieces) {
-            // Piece 1: WASD
             if (c.keystrokesShowWasd || editorMode) {
                 setBounds(W_KEYSTROKES, c.keystrokesX, c.keystrokesY, Math.round(totalW * scale), Math.round(wasdH * scale));
                 GL11.glPushMatrix();
                 GL11.glTranslatef(c.keystrokesX, c.keystrokesY, 0.0F);
                 GL11.glScalef(scale, scale, 1.0F);
+                if (c.hudGlowEnabled) GlowHelper.drawHudPanelGlow(0, 0, totalW, wasdH, textRgb, c.hudGlowStrength, c.hudGlowOpacity);
                 drawKeyBox(box + gap, 0, box, box, "W", null, wDown, c.keystrokesBgColor, bgA, textRgb);
                 drawKeyBox(0, box + gap, box, box, "A", null, aDown, c.keystrokesBgColor, bgA, textRgb);
                 drawKeyBox(box + gap, box + gap, box, box, "S", null, sDown, c.keystrokesBgColor, bgA, textRgb);
                 drawKeyBox((box + gap) * 2, box + gap, box, box, "D", null, dDown, c.keystrokesBgColor, bgA, textRgb);
                 GL11.glPopMatrix();
-            } else {
-                clearBounds(W_KEYSTROKES);
-            }
+            } else clearBounds(W_KEYSTROKES);
 
-            // Piece 2: LMB / RMB
             if (c.keystrokesShowMouse || editorMode) {
                 setBounds(W_KEYSTROKES_MOUSE, c.keystrokesMouseX, c.keystrokesMouseY, Math.round(totalW * scale), Math.round(mouseH * scale));
                 GL11.glPushMatrix();
                 GL11.glTranslatef(c.keystrokesMouseX, c.keystrokesMouseY, 0.0F);
                 GL11.glScalef(scale, scale, 1.0F);
+                if (c.hudGlowEnabled) GlowHelper.drawHudPanelGlow(0, 0, totalW, mouseH, textRgb, c.hudGlowStrength, c.hudGlowOpacity);
                 drawKeyBox(0, 0, mouseW, mouseH, "LMB", lSub, lDown, c.keystrokesBgColor, bgA, textRgb);
                 drawKeyBox(mouseW + gap, 0, totalW - mouseW - gap, mouseH, "RMB", rSub, rDown, c.keystrokesBgColor, bgA, textRgb);
                 GL11.glPopMatrix();
-            } else {
-                clearBounds(W_KEYSTROKES_MOUSE);
-            }
+            } else clearBounds(W_KEYSTROKES_MOUSE);
 
-            // Piece 3: Spacebar
             if (c.keystrokesShowSpace || editorMode) {
                 setBounds(W_KEYSTROKES_SPACE, c.keystrokesSpaceX, c.keystrokesSpaceY, Math.round(totalW * scale), Math.round(spaceH * scale));
                 GL11.glPushMatrix();
                 GL11.glTranslatef(c.keystrokesSpaceX, c.keystrokesSpaceY, 0.0F);
                 GL11.glScalef(scale, scale, 1.0F);
+                if (c.hudGlowEnabled) GlowHelper.drawHudPanelGlow(0, 0, totalW, spaceH, textRgb, c.hudGlowStrength, c.hudGlowOpacity);
                 drawKeyBox(0, 0, totalW, spaceH, "-----", null, spDown, c.keystrokesBgColor, bgA, textRgb);
                 GL11.glPopMatrix();
-            } else {
-                clearBounds(W_KEYSTROKES_SPACE);
-            }
+            } else clearBounds(W_KEYSTROKES_SPACE);
             return;
         }
 
-        // Unified Mode: stack only the enabled pieces cleanly (supports WASD-only!)
         clearBounds(W_KEYSTROKES_MOUSE);
         clearBounds(W_KEYSTROKES_SPACE);
 
@@ -289,10 +564,7 @@ public class HudSuiteRenderer {
         boolean showMouse = c.keystrokesShowMouse;
         boolean showSpace = c.keystrokesShowSpace;
         if (!showWasd && !showMouse && !showSpace) {
-            if (!editorMode) {
-                clearBounds(W_KEYSTROKES);
-                return;
-            }
+            if (!editorMode) { clearBounds(W_KEYSTROKES); return; }
             showWasd = true;
         }
 
@@ -305,6 +577,7 @@ public class HudSuiteRenderer {
         GL11.glPushMatrix();
         GL11.glTranslatef(c.keystrokesX, c.keystrokesY, 0.0F);
         GL11.glScalef(scale, scale, 1.0F);
+        if (c.hudGlowEnabled) GlowHelper.drawHudPanelGlow(0, 0, totalW, totalH, textRgb, c.hudGlowStrength, c.hudGlowOpacity);
 
         int curY = 0;
         if (showWasd) {
@@ -322,7 +595,6 @@ public class HudSuiteRenderer {
         if (showSpace) {
             drawKeyBox(0, curY, totalW, spaceH, "-----", null, spDown, c.keystrokesBgColor, bgA, textRgb);
         }
-
         GL11.glPopMatrix();
     }
 
@@ -349,19 +621,6 @@ public class HudSuiteRenderer {
         }
     }
 
-    private static void renderBedwarsTips(HitJumpConfig c, boolean editorMode) {
-        List<String> lines = BedwarsAdvisor.getDisplayLines(c);
-        if (lines.isEmpty()) {
-            if (!editorMode) return;
-            lines = new ArrayList<String>();
-            lines.add("\u00A7lBedwars Advisor");
-            lines.add("\u00A7bBlue \u00A7fbroke \u00A7cRed \u00A77(8s) -> rotating");
-            lines.add("\u00A7eThreat: Blue - guard bed!");
-        }
-        renderLineBoxWidget(W_BEDWARS, lines, c.bedwarsTipsX, c.bedwarsTipsY, c.bedwarsTipsScale,
-                c.bedwarsTipsColor, c.bedwarsTipsChroma, c.bedwarsTipsBgColor, c.bedwarsTipsBgOpacity);
-    }
-
     private static void renderScoreboard(Minecraft client, HitJumpConfig c, int sw, boolean editorMode) {
         List<String> lines = getScoreboardLines(client, c.scoreboardHideNumbers);
         if (lines.isEmpty()) {
@@ -371,27 +630,24 @@ public class HudSuiteRenderer {
             lines.add("Red: \u00A7a\u2714");
             lines.add("Blue: \u00A7a\u2714");
             lines.add("Green: \u00A7c\u2718");
-            lines.add("Yellow: \u00A7a\u2714");
         }
         float scale = clampScale(c.scoreboardScale);
         int maxW = 0;
         for (int i = 0; i < lines.size(); i++) {
-            int lw = getWidth(lines.get(i));
+            int lw = getWidth(NickSpoofer.sanitize(lines.get(i)));
             if (lw > maxW) maxW = lw;
         }
         int boxW = Math.round((maxW + 10) * scale);
         int drawX = (c.scoreboardX < 0) ? Math.max(4, sw - boxW - 6) : c.scoreboardX;
         renderLineBoxWidget(W_SCOREBOARD, lines, drawX, c.scoreboardY, c.scoreboardScale,
-                c.scoreboardColor, c.scoreboardChroma, c.scoreboardBgColor, c.scoreboardBgOpacity);
+                c.scoreboardColor, c.scoreboardChroma, c.scoreboardBgColor, c.scoreboardBgOpacity, c);
     }
 
     private static void renderChatBox(HitJumpConfig c, int sh, boolean editorMode) {
         List<String> recent = BedwarsAdvisor.getRecentFormattedChat();
         List<String> lines = new ArrayList<String>();
         int limit = Math.min(c.chatHudMaxLines, recent.size());
-        for (int i = limit - 1; i >= 0; i--) {
-            lines.add(recent.get(i));
-        }
+        for (int i = limit - 1; i >= 0; i--) lines.add(recent.get(i));
         if (lines.isEmpty()) {
             if (!editorMode) return;
             lines.add("\u00A77[Chat] \u00A7fCustom Chat Box Preview");
@@ -401,7 +657,7 @@ public class HudSuiteRenderer {
         int boxH = Math.round((lines.size() * 10 + 6) * scale);
         int drawY = (c.chatHudY < 0) ? Math.max(4, sh - boxH - 42) : c.chatHudY;
         renderLineBoxWidget(W_CHAT, lines, c.chatHudX, drawY, c.chatHudScale,
-                c.chatHudColor, c.chatHudChroma, c.chatHudBgColor, c.chatHudBgOpacity);
+                c.chatHudColor, c.chatHudChroma, c.chatHudBgColor, c.chatHudBgOpacity, c);
     }
 
     private static void renderTabOverlay(Minecraft client, HitJumpConfig c, int sw, boolean editorMode) {
@@ -410,16 +666,14 @@ public class HudSuiteRenderer {
 
         List<String> names = getNearbyPlayerNames(client);
         if (names.isEmpty()) {
-            names.add("Thewier");
+            names.add(NickSpoofer.sanitize("Player_1"));
             names.add("Player_2");
             names.add("Player_3");
         }
         List<String> lines = new ArrayList<String>();
         lines.add("\u00A7lPlayers (" + names.size() + ")");
         int cap = Math.min(names.size(), 16);
-        for (int i = 0; i < cap; i++) {
-            lines.add(" " + names.get(i));
-        }
+        for (int i = 0; i < cap; i++) lines.add(" " + names.get(i));
 
         float scale = clampScale(c.tabHudScale);
         int maxW = 0;
@@ -430,7 +684,7 @@ public class HudSuiteRenderer {
         int boxW = Math.round((maxW + 12) * scale);
         int drawX = (c.tabHudX < 0) ? Math.max(4, (sw - boxW) / 2) : c.tabHudX;
         renderLineBoxWidget(W_TAB, lines, drawX, c.tabHudY, c.tabHudScale,
-                c.tabHudColor, c.tabHudChroma, c.tabHudBgColor, c.tabHudBgOpacity);
+                c.tabHudColor, c.tabHudChroma, c.tabHudBgColor, c.tabHudBgOpacity, c);
     }
 
     private static void renderPaperDoll(Minecraft client, HitJumpConfig c, boolean editorMode) {
@@ -438,8 +692,7 @@ public class HudSuiteRenderer {
         float scale = clampScale(c.paperDollScale);
         int boxW = Math.round(36 * scale);
         int boxH = Math.round(54 * scale);
-        int x = c.paperDollX;
-        int y = c.paperDollY;
+        int x = c.paperDollX, y = c.paperDollY;
         setBounds(W_PAPER_DOLL, x, y, boxW, boxH);
 
         if (c.paperDollDynamic && !editorMode) {
@@ -450,11 +703,9 @@ public class HudSuiteRenderer {
                     double px = HitJumpMod.entityXField.getDouble(client.player);
                     double pz = HitJumpMod.entityZField.getDouble(client.player);
                     double movedSq = (px - prevPlayerX) * (px - prevPlayerX) + (pz - prevPlayerZ) * (pz - prevPlayerZ);
-                    prevPlayerX = px;
-                    prevPlayerZ = pz;
+                    prevPlayerX = px; prevPlayerZ = pz;
                     if (movedSq > 0.0004D) active = true;
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
             long now = System.currentTimeMillis();
             if (active) paperDollActiveUntilMs = now + 2400L;
@@ -467,10 +718,7 @@ public class HudSuiteRenderer {
         float playerYaw = 0.0F;
         HitJumpMod.ensureEntityMotionFields(client.player);
         if (HitJumpMod.entityYawField != null) {
-            try {
-                playerYaw = HitJumpMod.entityYawField.getFloat(client.player);
-            } catch (Throwable ignored) {
-            }
+            try { playerYaw = HitJumpMod.entityYawField.getFloat(client.player); } catch (Throwable ignored) {}
         }
 
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_LIGHTING_BIT);
@@ -504,12 +752,15 @@ public class HudSuiteRenderer {
         }
     }
 
-    private static void renderLineBoxWidget(int id, List<String> lines, int x, int y, int scalePct,
-                                            int textColor, boolean chroma, int bgColor, int bgOpacity) {
+    private static void renderLineBoxWidget(int id, List<String> rawLines, int x, int y, int scalePct,
+                                            int textColor, boolean chroma, int bgColor, int bgOpacity, HitJumpConfig c) {
         float scale = clampScale(scalePct);
         int maxW = 0;
-        for (int i = 0; i < lines.size(); i++) {
-            int lw = getWidth(lines.get(i));
+        List<String> lines = new ArrayList<String>(rawLines.size());
+        for (int i = 0; i < rawLines.size(); i++) {
+            String safe = NickSpoofer.sanitize(rawLines.get(i));
+            lines.add(safe);
+            int lw = getWidth(safe);
             if (lw > maxW) maxW = lw;
         }
         int padX = 5, padY = 3, step = 10;
@@ -520,6 +771,10 @@ public class HudSuiteRenderer {
         GL11.glPushMatrix();
         GL11.glTranslatef(x, y, 0.0F);
         GL11.glScalef(scale, scale, 1.0F);
+        if (c.hudGlowEnabled) {
+            int gCol = resolveColor(textColor, chroma, id);
+            GlowHelper.drawHudPanelGlow(0, 0, localW, localH, gCol, c.hudGlowStrength, c.hudGlowOpacity);
+        }
         if (bgOpacity > 0) drawRect(0, 0, localW, localH, bgColor, bgOpacity / 100.0F);
         for (int i = 0; i < lines.size(); i++) {
             int rgb = resolveColor(textColor, chroma, i);
@@ -567,7 +822,9 @@ public class HudSuiteRenderer {
         LAST_BOUNDS[id][3] = 0;
     }
 
-    // ---------- Helpers & Safe Reflection ----------
+    public static void drawScaledTagText(String text, int x, int y, int color) {
+        drawText(text, x, y, color);
+    }
 
     private static void updateFpsCounter() {
         fpsFrameCounter++;
@@ -621,8 +878,7 @@ public class HudSuiteRenderer {
             if (textRendererObj != null && textDrawShadowMethod != null) {
                 textDrawShadowMethod.invoke(textRendererObj, text, (float) x, (float) y, color);
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void ensureRenderManager(Minecraft client) {
@@ -646,8 +902,7 @@ public class HudSuiteRenderer {
                         return;
                     }
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -661,12 +916,10 @@ public class HudSuiteRenderer {
             if (sb == null) return out;
             Object obj = sbGetObjSlotMethod.invoke(sb, 1);
             if (obj == null) return out;
-
             if (objGetDisplayNameMethod != null) {
                 Object title = objGetDisplayNameMethod.invoke(obj);
                 if (title instanceof String && !((String) title).isEmpty()) out.add((String) title);
             }
-
             Object scoresObj = sbGetSortedScoresMethod.invoke(sb, obj);
             if (!(scoresObj instanceof Collection)) return out;
             List<Object> list = new ArrayList<Object>((Collection<?>) scoresObj);
@@ -695,8 +948,7 @@ public class HudSuiteRenderer {
                 }
                 out.add(formatted);
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return out;
     }
 
@@ -719,9 +971,7 @@ public class HudSuiteRenderer {
                             for (Method m2 : ft.getMethods()) {
                                 Class<?>[] p2 = m2.getParameterTypes();
                                 if (p2.length == 1 && p2[0] == rt && Collection.class.isAssignableFrom(m2.getReturnType())) {
-                                    getSlot = m;
-                                    getSorted = m2;
-                                    break;
+                                    getSlot = m; getSorted = m2; break;
                                 }
                             }
                         }
@@ -741,9 +991,7 @@ public class HudSuiteRenderer {
                                 for (Method fm : trt.getMethods()) {
                                     Class<?>[] fp = fm.getParameterTypes();
                                     if (fp.length == 1 && fp[0] == String.class && fm.getReturnType() == String.class) {
-                                        getTeam = tm;
-                                        teamFormatStringMethod = fm;
-                                        break;
+                                        getTeam = tm; teamFormatStringMethod = fm; break;
                                     }
                                 }
                                 if (getTeam != null) break;
@@ -756,8 +1004,7 @@ public class HudSuiteRenderer {
                         sbGetPlayerTeamMethod = getTeam;
                         return;
                     }
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
             cls = cls.getSuperclass();
         }
@@ -777,8 +1024,7 @@ public class HudSuiteRenderer {
         for (Method m : team.getClass().getMethods()) {
             Class<?>[] p = m.getParameterTypes();
             if (p.length == 1 && p[0] == String.class && m.getReturnType() == String.class) {
-                teamFormatStringMethod = m;
-                return;
+                teamFormatStringMethod = m; return;
             }
         }
     }
@@ -807,10 +1053,7 @@ public class HudSuiteRenderer {
                 Method getName = null;
                 for (Field pf : playerBase.getDeclaredFields()) {
                     if ("com.mojang.authlib.GameProfile".equals(pf.getType().getName())) {
-                        pf.setAccessible(true);
-                        profField = pf;
-                        getName = pf.getType().getMethod("getName");
-                        break;
+                        pf.setAccessible(true); profField = pf; getName = pf.getType().getMethod("getName"); break;
                     }
                 }
                 if (profField != null && getName != null) {
@@ -820,14 +1063,16 @@ public class HudSuiteRenderer {
                             Object prof = profField.get(p);
                             if (prof != null) {
                                 Object n = getName.invoke(prof);
-                                if (n instanceof String) names.add((String) n);
+                                if (n instanceof String) {
+                                    String raw = (String) n;
+                                    names.add(NickSpoofer.sanitizePlayerLabel(raw, raw, p == client.player));
+                                }
                             }
                         }
                     }
                 }
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return names;
     }
 
@@ -840,8 +1085,7 @@ public class HudSuiteRenderer {
         if (dw <= 0 || dh <= 0) return new int[]{854, 480};
 
         ensureOptionsFields(client);
-        int guiScale = 0;
-        boolean unicode = false;
+        int guiScale = 0; boolean unicode = false;
         if (optionsObjectField != null) {
             try {
                 Object opts = optionsObjectField.get(client);
@@ -851,8 +1095,7 @@ public class HudSuiteRenderer {
                 }
             } catch (Throwable ignored) {}
         }
-        int sf = 1;
-        int target = (guiScale == 0) ? 1000 : guiScale;
+        int sf = 1, target = (guiScale == 0) ? 1000 : guiScale;
         while (sf < target && dw / (sf + 1) >= 320 && dh / (sf + 1) >= 240) sf++;
         if (unicode && sf % 2 != 0 && sf != 1) sf--;
         return new int[]{(int) Math.ceil(dw / (double) sf), (int) Math.ceil(dh / (double) sf)};
@@ -885,13 +1128,10 @@ public class HudSuiteRenderer {
                         && isInstanceField(fields[i + 8], float.class) && isInstanceField(fields[i + 9], float.class)) {
                     try {
                         optionsObjectField = f;
-                        hideGuiField = fields[i];
-                        hideGuiField.setAccessible(true);
+                        hideGuiField = fields[i]; hideGuiField.setAccessible(true);
                         if (i + 14 < fields.length && isInstanceField(fields[i + 11], int.class) && isInstanceField(fields[i + 14], boolean.class)) {
-                            guiScaleField = fields[i + 11];
-                            forceUnicodeField = fields[i + 14];
-                            guiScaleField.setAccessible(true);
-                            forceUnicodeField.setAccessible(true);
+                            guiScaleField = fields[i + 11]; forceUnicodeField = fields[i + 14];
+                            guiScaleField.setAccessible(true); forceUnicodeField.setAccessible(true);
                         }
                     } catch (Throwable ignored) {}
                     return;
@@ -919,10 +1159,7 @@ public class HudSuiteRenderer {
                 }
             } catch (Throwable ignored) { continue; }
             if (w != null && sh != null && pl != null) {
-                textRendererObj = val;
-                textGetWidthMethod = w;
-                textDrawShadowMethod = sh;
-                return;
+                textRendererObj = val; textGetWidthMethod = w; textDrawShadowMethod = sh; return;
             }
         }
     }
