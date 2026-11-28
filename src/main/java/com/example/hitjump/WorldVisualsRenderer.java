@@ -258,6 +258,7 @@ public class WorldVisualsRenderer {
             // 0. Companion Pets
             if (needPetsPass) {
                 CompanionPetsRenderer.render(client, tickDelta, camX, camY, camZ);
+				BowVisualsRenderer.render(client, config, tickDelta, camX, camY, camZ, viewYaw, viewPitch);
                 GL11.glDepthMask(false);
             }
 
