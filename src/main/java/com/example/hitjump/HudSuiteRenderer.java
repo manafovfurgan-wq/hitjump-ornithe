@@ -222,7 +222,8 @@ public class HudSuiteRenderer {
         if (c.tabHudEnabled || editorMode) renderTabOverlay(client, c, sw, editorMode);
         if (c.paperDollEnabled || editorMode) renderPaperDoll(client, c, editorMode);
 
-        boolean inCombat = (client.player != null && HitJumpMod.getHurtTime(client.player) > 0);
+        boolean inCombat = CoachEngine.getState().inCombat
+                || (client.player != null && HitJumpMod.getHurtTime(client.player) > 0);
         FocusArrowsRenderer.render(c, sw, sh, inCombat, editorMode);
     }
 
@@ -385,12 +386,14 @@ public class HudSuiteRenderer {
     // ---------- 5 Modular Coach Boxes ----------
 
     private static void renderCoachTimers(HitJumpConfig c, int sw, boolean editorMode) {
-        boolean show = c.bedwarsTipsDemo || editorMode;
-        if (!show) {
-            clearBounds(W_COACH_TIMERS);
-            return;
+        String strip = CoachEngine.getState().hudTimerStrip;
+        if (strip == null || strip.isEmpty()) {
+            if (!c.bedwarsTipsDemo && !editorMode) {
+                clearBounds(W_COACH_TIMERS);
+                return;
+            }
+            strip = "\u00A7bDia I: 18s \u00A77| \u00A7aEm I: 41s \u00A77| \u00A7eTraps: 1 \u00A77| \u00A7fMID";
         }
-        String strip = "\u00A7bDia I: 18s \u00A77| \u00A7aEm I: 41s \u00A77| \u00A7eTraps: 1 \u00A77| \u00A7fMID";
         float scale = clampScale(c.coachTimersScale);
         int w = Math.round((getWidth(strip) + 10) * scale);
         int drawX = (c.coachTimersX < 0) ? Math.max(4, (sw - w) / 2) : c.coachTimersX;
@@ -399,8 +402,8 @@ public class HudSuiteRenderer {
     }
 
     private static void renderCoachMicro(HitJumpConfig c, boolean editorMode) {
-        List<String> lines = new ArrayList<String>();
-        if (c.bedwarsTipsDemo || editorMode) {
+        List<String> lines = new ArrayList<String>(CoachEngine.getState().hudMicroLines);
+        if (lines.isEmpty() && (c.bedwarsTipsDemo || editorMode)) {
             lines.add("\u00A7c\u00A7l[MICRO] \u00A7fRed (1/2) DC'd -> Base open!");
             lines.add("\u00A7ePre-Gap vs Blue (Prot II + S1)");
         }
@@ -413,7 +416,10 @@ public class HudSuiteRenderer {
     }
 
     private static void renderCoachMacro(HitJumpConfig c, boolean editorMode) {
-        List<String> lines = BedwarsAdvisor.getDisplayLines(c);
+        List<String> lines = new ArrayList<String>(CoachEngine.getState().hudMacroLines);
+        if (lines.isEmpty()) {
+            lines = BedwarsAdvisor.getDisplayLines(c);
+        }
         if (lines.isEmpty() && (editorMode || c.bedwarsTipsDemo)) {
             lines = new ArrayList<String>();
             lines.add("\u00A7b\u00A7l[MACRO] \u00A7fRush Red OR grab NW Dia (4s)");
@@ -428,11 +434,14 @@ public class HudSuiteRenderer {
     }
 
     private static void renderCoachNeglect(HitJumpConfig c, int sw, boolean editorMode) {
-        if (!c.bedwarsTipsDemo && !editorMode) {
-            clearBounds(W_COACH_NEGLECT);
-            return;
+        String msg = CoachEngine.getState().hudNeglectLine;
+        if (msg == null || msg.isEmpty()) {
+            if (!c.bedwarsTipsDemo && !editorMode) {
+                clearBounds(W_COACH_NEGLECT);
+                return;
+            }
+            msg = "\u00A76\u00A7l[NEGLECT] \u00A7fFireball in Slot 8 (Expected 5)";
         }
-        String msg = "\u00A76\u00A7l[NEGLECT] \u00A7fFireball in Slot 8 (Expected 5)";
         float scale = clampScale(c.coachNeglectScale);
         int w = Math.round((getWidth(msg) + 10) * scale);
         int drawX = (c.coachNeglectX < 0) ? Math.max(4, (sw - w) / 2) : c.coachNeglectX;
@@ -446,10 +455,12 @@ public class HudSuiteRenderer {
             clearBounds(W_COACH_EXPLAIN);
             return;
         }
-        List<String> lines = new ArrayList<String>();
-        lines.add("\u00A7d\u00A7l[WHY / OR TRADE-OFFS]");
-        lines.add("\u00A7aPrimary: \u00A7fRush Red (1 defender DC'd)");
-        lines.add("\u00A7eAlt OR: \u00A7fCollect NW Dia -> Prot II");
+        List<String> lines = new ArrayList<String>(CoachEngine.getState().hudExplainLines);
+        if (lines.isEmpty()) {
+            lines.add("\u00A7d\u00A7l[WHY / OR TRADE-OFFS]");
+            lines.add("\u00A7aPrimary: \u00A7fRush Red (1 defender DC'd)");
+            lines.add("\u00A7eAlt OR: \u00A7fCollect NW Dia -> Prot II");
+        }
         float scale = clampScale(c.coachExplainScale);
         int maxW = 0;
         for (int i = 0; i < lines.size(); i++) {
