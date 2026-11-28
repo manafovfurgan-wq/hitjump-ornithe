@@ -133,17 +133,18 @@ public class CoachEngine {
         lastSeenChatCount = recent.size();
 
         for (int i = fresh.size() - 1; i >= 0; i--) {
-            CoachSensors.onChatMessage(fresh.get(i), STATE);
-			String low = CoachSensors.stripFormatting(line).toLowerCase();
-        if (low.contains("victory!")) {
-            lastChatWasVictory = true;
-            CoachAnalytics.finalizeMatch(true, HitJumpConfig.getInstance());
-        } else if (low.contains("game over!") || low.contains("you have been eliminated")) {
-            if (!lastChatWasVictory) {
-                CoachAnalytics.finalizeMatch(false, HitJumpConfig.getInstance());
+            String chatLine = fresh.get(i);
+            CoachSensors.onChatMessage(chatLine, STATE);
+            String low = CoachSensors.stripFormatting(chatLine).toLowerCase();
+            if (low.contains("victory!")) {
+                lastChatWasVictory = true;
+                CoachAnalytics.finalizeMatch(true, HitJumpConfig.getInstance());
+            } else if (low.contains("game over!") || low.contains("you have been eliminated")) {
+                if (!lastChatWasVictory) {
+                    CoachAnalytics.finalizeMatch(false, HitJumpConfig.getInstance());
+                }
+                lastChatWasVictory = false;
             }
-            lastChatWasVictory = false;
-        }
         }
     }
 
