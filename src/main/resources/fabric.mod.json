@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "hitjump",
-  "version": "6.0+mc1.8.9",
-  "name": "Skill Issue+ v6.0",
-  "description": "1.8.9 PvP, Hitbox Animations, Visuals, Pets, Sound Mixer, and Modular HUD suite.",
+  "version": "7.0+mc1.8.9",
+  "name": "Skill Issue+ v7.0",
+  "description": "1.8.9 PvP, Clever Bedwars AI Coach, Focus Arrows, Hitbox Auras, Visuals, Pets, Local Nicker, Glow, and Modular HUD suite.",
   "authors": ["Thewier"],
   "icon": "assets/hitjump/icon.png",
   "license": "MIT",
