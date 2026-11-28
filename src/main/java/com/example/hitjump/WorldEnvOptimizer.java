@@ -36,6 +36,9 @@ public class WorldEnvOptimizer {
         syncTimeAndWeather(client, c);
         emitAlwaysParticles(client, c);
     }
+	public static void onClientTick(Minecraft client) {
+        onRenderTick(client);
+    }
 
     public static void onMeleeHitFeedback(Minecraft client, Object targetEntity) {
         if (client == null || client.world == null || client.player == null) return;
