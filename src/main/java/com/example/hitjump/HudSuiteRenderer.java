@@ -202,6 +202,11 @@ public class HudSuiteRenderer {
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
         computeParodyBounds(c, sw, sh);
+		if (c.godPlaceEnabled && c.godPlaceMode == 1 && c.godPlaceLockIndicator) {
+            String lockBadge = "\u00A7b[Face-Lock]";
+            int bw = getWidth(lockBadge);
+            drawText(lockBadge, (sw - bw) / 2, (sh / 2) + 14, 0xFF55E5FF);
+        }
 
         if (c.fpsHudEnabled || editorMode) renderFps(c);
         if (c.cpsHudEnabled || editorMode) renderCps(c);
