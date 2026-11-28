@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -43,17 +44,21 @@ public class WorldVisualsRenderer {
     private static Method textFormattedMethod = null;
     private static boolean textFormattedSearched = false;
 
-    // Vanilla nametag range override (prevents double player names without mapping-fragile mixins)
+    // Scoreboard team lookup cache for Teammate Locator
+    private static boolean teamScoreboardSearched = false;
+    private static Field worldScoreboardField = null;
+    private static Method sbGetPlayerTeamMethod = null;
+    private static Method teamFormatStringMethod = null;
+
+    // Vanilla nametag range override
     private static boolean vanillaTagRangeSearched = false;
     private static Field vanillaNameRangeField = null;
     private static Field vanillaSneakNameRangeField = null;
     private static boolean vanillaTagSuppressed = false;
 
-    // ArmorStand hologram detector cache
     private static Class<?> armorStandClass = null;
     private static boolean armorStandChecked = false;
 
-    // Line-of-sight raycast cache (World.rayTraceBlocks(Vec3, Vec3, boolean, boolean, boolean))
     private static boolean rayTraceSearched = false;
     private static Method worldRayTraceMethod = null;
     private static Constructor<?> vec3Constructor = null;
@@ -105,6 +110,21 @@ public class WorldVisualsRenderer {
         }
     }
 
+    private static class LocatorEntry {
+        final double relX, relY, relZ, distSq;
+        final int rgb;
+        final String distText;
+
+        LocatorEntry(double relX, double relY, double relZ, double distSq, int rgb, String distText) {
+            this.relX = relX;
+            this.relY = relY;
+            this.relZ = relZ;
+            this.distSq = distSq;
+            this.rgb = rgb;
+            this.distText = distText;
+        }
+    }
+
     private static class HitOverlayEntry {
         final double minX, minY, minZ, maxX, maxY, maxZ;
         final float alphaScale;
@@ -131,18 +151,20 @@ public class WorldVisualsRenderer {
         cameraCapturedThisFrame = false;
 
         HitJumpConfig config = HitJumpConfig.getInstance();
+        NickSpoofer.refreshRealName(client);
         WorldEnvOptimizer.onRenderTick(client);
         syncVanillaNametagOverride(client, config);
 
         boolean needHitboxPass = config.wallHitboxesEnabled || config.hitboxEyeLineEnabled || config.hitboxAnimEnabled;
         boolean needTagPass = config.wallNametagsEnabled || config.showDistanceTag
                 || config.armorEnchantInfoEnabled || config.tntTimerEnabled || vanillaTagSuppressed;
+        boolean needLocatorPass = config.teamLocatorEnabled;
         boolean needHitColorPass = config.customHitColorEnabled;
         boolean needBlockOutlinePass = config.blockOutlineEnabled && config.blockOutlineOpacity > 0;
         boolean needBlockOverlayPass = config.blockOverlayEnabled && config.blockOverlayOpacity > 0;
         boolean needPetsPass = config.petBunnyEnabled || config.petDragonEnabled;
 
-        if (!needHitboxPass && !needTagPass && !needHitColorPass
+        if (!needHitboxPass && !needTagPass && !needLocatorPass && !needHitColorPass
                 && !needBlockOutlinePass && !needBlockOverlayPass && !needPetsPass) {
             return;
         }
@@ -189,13 +211,25 @@ public class WorldVisualsRenderer {
         double eyeY = camY + 1.62D;
         double eyeZ = camZ;
 
-        List<?> entities = (needHitboxPass || needTagPass || needHitColorPass) ? getLoadedEntityList(client) : null;
+        Object localTeamObj = null;
+        int localTeamRgb = 0x45FF88;
+        if (needLocatorPass) {
+            String myProfileName = getPlayerProfileName(player);
+            localTeamObj = getPlayerTeamObject(client.world, myProfileName);
+            if (localTeamObj != null) {
+                localTeamRgb = extractTeamRgb(localTeamObj);
+            }
+        }
+
+        List<?> entities = (needHitboxPass || needTagPass || needLocatorPass || needHitColorPass)
+                ? getLoadedEntityList(client) : null;
         double hitboxMaxDistSq = (double) config.hitboxRange * (double) config.hitboxRange;
         double nametagMaxDistSq = (double) config.nametagRange * (double) config.nametagRange;
         double distanceMaxDistSq = (double) config.distanceRange * (double) config.distanceRange;
         double enchantMaxDistSq = (double) config.enchantRange * (double) config.enchantRange;
 
         List<TagRenderEntry> tagsToRender = needTagPass ? new ArrayList<TagRenderEntry>() : null;
+        List<LocatorEntry> locatorsToRender = needLocatorPass ? new ArrayList<LocatorEntry>() : null;
         List<HitOverlayEntry> hitOverlays = needHitColorPass ? new ArrayList<HitOverlayEntry>() : null;
 
         float invisR = ((config.invisHitboxColor >> 16) & 0xFF) / 255.0F;
@@ -221,19 +255,19 @@ public class WorldVisualsRenderer {
             GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
             GL11.glDepthMask(false);
 
-            // 0. Companion Pets (Black Baby Bunny & Small Flapping Dragon)
+            // 0. Companion Pets
             if (needPetsPass) {
                 CompanionPetsRenderer.render(client, tickDelta, camX, camY, camZ);
                 GL11.glDepthMask(false);
             }
 
-            // 1. Custom Block Overlay & Outline
+            // 1. Custom Block Overlay & Outline (+ optional 3D Glow)
             if (needBlockOutlinePass || needBlockOverlayPass) {
                 renderCustomBlockHighlights(client, config, entityBaseClass, camX, camY, camZ, needBlockOutlinePass, needBlockOverlayPass);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
             }
 
-            // 2. Entity Hitboxes, Eye Line & Hitbox Animations
+            // 2. Entity Hitboxes, Eye Line, Hitbox Animations, Teammate Locator & Tags
             if (entities != null && !entities.isEmpty()) {
                 if (config.hitboxThroughWalls) {
                     GL11.glDisable(GL11.GL_DEPTH_TEST);
@@ -250,14 +284,8 @@ public class WorldVisualsRenderer {
                 int count = entities.size();
                 for (int i = 0; i < count; i++) {
                     Object entity;
-                    try {
-                        entity = entities.get(i);
-                    } catch (Throwable ignored) {
-                        break;
-                    }
-                    if (entity == null || HitJumpMod.isEntityDead(entity)) {
-                        continue;
-                    }
+                    try { entity = entities.get(i); } catch (Throwable ignored) { break; }
+                    if (entity == null || HitJumpMod.isEntityDead(entity)) continue;
 
                     boolean isSelf = (entity == player);
                     if (isSelf && (!config.hitboxAnimEnabled || !config.hitboxAnimShowSelf || !thirdPerson)) {
@@ -320,12 +348,10 @@ public class WorldVisualsRenderer {
                                 double bh = bMaxY - bMinY;
                                 if (bh > 0.01D) boxHeight = bh;
                                 hasValidBox = (bw > 0.01D && bh > 0.01D);
-                            } catch (Throwable ignored) {
-                            }
+                            } catch (Throwable ignored) {}
                         }
                     }
 
-                    // Self-preview only renders the Hitbox Animation in F5
                     if (isSelf) {
                         if (hasValidBox) {
                             HitboxAnimationRenderer.renderEntityAura(entity, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ, config);
@@ -333,8 +359,20 @@ public class WorldVisualsRenderer {
                         continue;
                     }
 
-                    // Lazy-computed line of sight for this entity
-                    int losCache = -1; // -1=unknown, 0=blocked, 1=visible
+                    // Teammate Locator Icon detection (through blocks)
+                    if (locatorsToRender != null && isPlayer && localTeamObj != null) {
+                        String pName = getPlayerProfileName(entity);
+                        Object otherTeam = getPlayerTeamObject(client.world, pName);
+                        if (otherTeam != null && (otherTeam == localTeamObj || otherTeam.equals(localTeamObj))) {
+                            double iconY = hasValidBox ? (bMaxY + 0.92D) : (relY + boxHeight + 0.92D);
+                            String distStr = config.teamLocatorShowDist
+                                    ? (((int) Math.round(Math.sqrt(distSq))) + (config.distanceUnitBlocks ? "B" : "m"))
+                                    : null;
+                            locatorsToRender.add(new LocatorEntry(relX, iconY, relZ, distSq, localTeamRgb, distStr));
+                        }
+                    }
+
+                    int losCache = -1;
 
                     if (needHitboxPass && hasValidBox && distSq <= hitboxMaxDistSq) {
                         boolean targetMatch = (config.hitboxTargetMode == 1) ? isPlayer
@@ -349,13 +387,21 @@ public class WorldVisualsRenderer {
                             }
                             if (visible) {
                                 boolean invisible = isEntityInvisible(entity);
+                                boolean useInvis = invisible && config.invisHitboxEnabled;
                                 if (config.wallHitboxesEnabled || config.hitboxEyeLineEnabled) {
+                                    if (config.wallHitboxesEnabled && config.worldGlowEnabled) {
+                                        int glowRgb = useInvis ? config.invisHitboxColor : (isPlayer ? 0xFFFFFF : 0xD8EBFF);
+                                        GlowHelper.drawBoxGlow3D(bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ,
+                                                glowRgb, config.worldGlowStrength, config.worldGlowOpacity);
+                                        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                                        GL11.glLineWidth(1.5F);
+                                    }
                                     drawHitboxAndEyeLine(
                                             bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ,
                                             isPlayer, isLiving,
                                             config.wallHitboxesEnabled,
                                             config.hitboxEyeLineEnabled,
-                                            invisible && config.invisHitboxEnabled,
+                                            useInvis,
                                             invisR, invisG, invisB
                                     );
                                 }
@@ -380,7 +426,7 @@ public class WorldVisualsRenderer {
                         }
                     }
 
-                    // 3. Collect Tags (TNT Timer, Nametags, Standalone Distance, Sharpness+Armor Enchants)
+                    // Collect Tags
                     if (tagsToRender != null) {
                         if (isTnt && config.tntTimerEnabled && distSq <= nametagMaxDistSq) {
                             int fuse = getTntFuse(entity);
@@ -394,10 +440,9 @@ public class WorldVisualsRenderer {
                             continue;
                         }
 
-                        // Preserve visible local holograms (Bedwars shop/generators) when vanilla nametags are suppressed
                         if (isArmorStand && config.nametagIgnoreHolograms) {
                             if (vanillaTagSuppressed && distSq <= 1024.0D) {
-                                String holo = getCustomNameTag(entity);
+                                String holo = NickSpoofer.sanitize(getCustomNameTag(entity));
                                 if (holo != null && !holo.trim().isEmpty()) {
                                     if (losCache == -1) {
                                         losCache = hasLineOfSight(client, eyeX, eyeY, eyeZ,
@@ -467,7 +512,7 @@ public class WorldVisualsRenderer {
                 }
             }
 
-            // 5. Render Nametags, Standalone Distance Tags, Sharpness+Armor Enchants & TNT Timers
+            // 5. Render Nametags, Standalone Distance Tags, Enchants & TNT Timers
             if (tagsToRender != null && !tagsToRender.isEmpty() && textRendererObj != null) {
                 Collections.sort(tagsToRender, new Comparator<TagRenderEntry>() {
                     @Override
@@ -492,6 +537,14 @@ public class WorldVisualsRenderer {
                     drawWorldTagStack(entry, config, viewYaw, viewPitch, bgR, bgG, bgB, bgA);
                 }
             }
+
+            // 6. Render Teammate Locator Icons (always visible through blocks)
+            if (locatorsToRender != null && !locatorsToRender.isEmpty()) {
+                GL11.glDisable(GL11.GL_DEPTH_TEST);
+                for (int i = 0; i < locatorsToRender.size(); i++) {
+                    drawTeammateLocatorIcon(locatorsToRender.get(i), config, viewYaw, viewPitch);
+                }
+            }
         } catch (Throwable ignored) {
         } finally {
             GL11.glMatrixMode(GL11.GL_PROJECTION);
@@ -502,84 +555,230 @@ public class WorldVisualsRenderer {
         }
     }
 
+    // ---------- Teammate Locator Icon (Through Blocks) ----------
+
+    private static void drawTeammateLocatorIcon(LocatorEntry loc, HitJumpConfig config, float viewYaw, float viewPitch) {
+        double dist = Math.sqrt(loc.distSq);
+        float sizeMul = config.teamLocatorSize / 100.0F;
+        float distScale = 0.028F * sizeMul * (float) (1.0D + Math.max(0.0D, dist - 6.0D) * 0.055D);
+        if (distScale > 0.24F * sizeMul) distScale = 0.24F * sizeMul;
+
+        float r = ((loc.rgb >> 16) & 0xFF) / 255.0F;
+        float g = ((loc.rgb >> 8) & 0xFF) / 255.0F;
+        float b = (loc.rgb & 0xFF) / 255.0F;
+
+        GL11.glPushMatrix();
+        GL11.glTranslated(loc.relX, loc.relY, loc.relZ);
+        GL11.glRotatef(-viewYaw, 0.0F, 1.0F, 0.0F);
+        GL11.glRotatef(viewPitch, 1.0F, 0.0F, 0.0F);
+        GL11.glScalef(-distScale, -distScale, distScale);
+
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+
+        // Soft additive bloom behind icon when 3D Glow is enabled
+        if (config.worldGlowEnabled && config.worldGlowOpacity > 0) {
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
+            float ga = (config.worldGlowOpacity / 100.0F) * 0.35F;
+            for (int p = 1; p <= Math.min(3, config.worldGlowStrength); p++) {
+                float ex = 6.5F + p * 2.2F;
+                GL11.glColor4f(r, g, b, ga / p);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex3d(0.0, -ex - 4.0, 0.0);
+                GL11.glVertex3d(ex, -4.0, 0.0);
+                GL11.glVertex3d(0.0, ex - 4.0, 0.0);
+                GL11.glVertex3d(-ex, -4.0, 0.0);
+                GL11.glEnd();
+            }
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        // Dark outline diamond
+        GL11.glColor4f(0.05F, 0.06F, 0.08F, 0.92F);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex3d(0.0, -11.5, 0.0);
+        GL11.glVertex3d(6.8, -4.5, 0.0);
+        GL11.glVertex3d(0.0, 2.5, 0.0);
+        GL11.glVertex3d(-6.8, -4.5, 0.0);
+        GL11.glEnd();
+
+        // Team-colored inner diamond
+        GL11.glColor4f(r, g, b, 0.98F);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex3d(0.0, -9.8, 0.0);
+        GL11.glVertex3d(5.1, -4.5, 0.0);
+        GL11.glVertex3d(0.0, 0.8, 0.0);
+        GL11.glVertex3d(-5.1, -4.5, 0.0);
+        GL11.glEnd();
+
+        // Crisp white center core + downward pointer chevron
+        GL11.glColor4f(1.0F, 1.0F, 1.0F, 0.95F);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex3d(0.0, -6.5, 0.0);
+        GL11.glVertex3d(2.0, -4.5, 0.0);
+        GL11.glVertex3d(0.0, -2.5, 0.0);
+        GL11.glVertex3d(-2.0, -4.5, 0.0);
+        GL11.glEnd();
+
+        GL11.glLineWidth(2.0F);
+        GL11.glColor4f(r, g, b, 0.95F);
+        GL11.glBegin(GL11.GL_LINE_STRIP);
+        GL11.glVertex3d(-4.2, 2.6, 0.0);
+        GL11.glVertex3d(0.0, 6.2, 0.0);
+        GL11.glVertex3d(4.2, 2.6, 0.0);
+        GL11.glEnd();
+
+        if (loc.distText != null && textRendererObj != null) {
+            drawSingleTagLine(loc.distText, 8, 0xFF000000 | loc.rgb, 0.0F, 0.0F, 0.0F, 0.45F);
+        }
+
+        GL11.glPopMatrix();
+    }
+
+    private static Object getPlayerTeamObject(Object world, String playerName) {
+        if (world == null || playerName == null || playerName.isEmpty()) return null;
+        ensureTeamScoreboardReflection(world);
+        if (worldScoreboardField == null || sbGetPlayerTeamMethod == null) return null;
+        try {
+            Object sb = worldScoreboardField.get(world);
+            if (sb == null) return null;
+            return sbGetPlayerTeamMethod.invoke(sb, playerName);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int extractTeamRgb(Object teamObj) {
+        if (teamObj == null || teamFormatStringMethod == null) return 0x45FF88;
+        try {
+            Object res = teamFormatStringMethod.invoke(teamObj, "");
+            if (res instanceof String) {
+                String s = (String) res;
+                for (int i = 0; i < s.length() - 1; i++) {
+                    if (s.charAt(i) == '\u00A7') {
+                        int col = mcColorCodeToRgb(s.charAt(i + 1));
+                        if (col >= 0) return col;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0x45FF88;
+    }
+
+    private static int mcColorCodeToRgb(char code) {
+        switch (Character.toLowerCase(code)) {
+            case '0': return 0x222222;
+            case '1': return 0x2A52E8;
+            case '2': return 0x22B822;
+            case '3': return 0x20B8C8;
+            case '4': return 0xD82626;
+            case '5': return 0xB838D8;
+            case '6': return 0xFFAA00;
+            case '7': return 0xB8C0CC;
+            case '8': return 0x707884;
+            case '9': return 0x557CFF;
+            case 'a': return 0x55FF55;
+            case 'b': return 0x55FFFF;
+            case 'c': return 0xFF5555;
+            case 'd': return 0xFF66FF;
+            case 'e': return 0xFFFF55;
+            case 'f': return 0xFFFFFF;
+            default: return -1;
+        }
+    }
+
+    private static void ensureTeamScoreboardReflection(Object world) {
+        if (teamScoreboardSearched || world == null) return;
+        teamScoreboardSearched = true;
+        Class<?> cls = world.getClass();
+        while (cls != null && cls != Object.class && !isSkippableClass(cls)) {
+            Field[] fields;
+            try { fields = cls.getDeclaredFields(); } catch (Throwable ignored) { break; }
+            for (Field f : fields) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive() || isSkippableClass(f.getType())) continue;
+                Class<?> ft = f.getType();
+                Method getSlot = null;
+                try {
+                    for (Method m : ft.getMethods()) {
+                        Class<?>[] p = m.getParameterTypes();
+                        Class<?> rt = m.getReturnType();
+                        if (p.length == 1 && p[0] == int.class && !rt.isPrimitive() && !rt.isArray() && !isSkippableClass(rt) && rt != String.class) {
+                            for (Method m2 : ft.getMethods()) {
+                                Class<?>[] p2 = m2.getParameterTypes();
+                                if (p2.length == 1 && p2[0] == rt && Collection.class.isAssignableFrom(m2.getReturnType())) {
+                                    getSlot = m; break;
+                                }
+                            }
+                        }
+                        if (getSlot != null) break;
+                    }
+                    if (getSlot != null) {
+                        Class<?> objClass = getSlot.getReturnType();
+                        for (Method tm : ft.getMethods()) {
+                            Class<?>[] tp = tm.getParameterTypes();
+                            Class<?> trt = tm.getReturnType();
+                            if (tp.length == 1 && tp[0] == String.class && !trt.isPrimitive() && !isSkippableClass(trt) && trt != objClass && trt != String.class) {
+                                for (Method fm : trt.getMethods()) {
+                                    Class<?>[] fp = fm.getParameterTypes();
+                                    if (fp.length == 1 && fp[0] == String.class && fm.getReturnType() == String.class) {
+                                        f.setAccessible(true);
+                                        worldScoreboardField = f;
+                                        sbGetPlayerTeamMethod = tm;
+                                        teamFormatStringMethod = fm;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            cls = cls.getSuperclass();
+        }
+    }
+
     private static boolean matchesNametagFilter(HitJumpConfig config, boolean isPlayer, boolean isLiving, boolean isArmorStand) {
-        if (isArmorStand && config.nametagIgnoreHolograms) {
-            return false;
-        }
-        if (config.nametagTargetMode == 1) {
-            return isPlayer;
-        }
-        if (config.nametagTargetMode == 0) {
-            return isLiving;
-        }
+        if (isArmorStand && config.nametagIgnoreHolograms) return false;
+        if (config.nametagTargetMode == 1) return isPlayer;
+        if (config.nametagTargetMode == 0) return isLiving;
         return true;
     }
 
     private static void syncVanillaNametagOverride(Minecraft client, HitJumpConfig config) {
         boolean wantSuppress = config.wallNametagsEnabled && config.overrideVanillaNametags;
-        if (!wantSuppress && !vanillaTagSuppressed) {
-            return;
-        }
+        if (!wantSuppress && !vanillaTagSuppressed) return;
         ensureVanillaTagRangeFields(client);
-        if (vanillaNameRangeField == null) {
-            return;
-        }
+        if (vanillaNameRangeField == null) return;
         try {
             if (wantSuppress && !vanillaTagSuppressed) {
                 vanillaNameRangeField.setFloat(null, 0.0F);
-                if (vanillaSneakNameRangeField != null) {
-                    vanillaSneakNameRangeField.setFloat(null, 0.0F);
-                }
+                if (vanillaSneakNameRangeField != null) vanillaSneakNameRangeField.setFloat(null, 0.0F);
                 vanillaTagSuppressed = true;
             } else if (!wantSuppress && vanillaTagSuppressed) {
                 vanillaNameRangeField.setFloat(null, 64.0F);
-                if (vanillaSneakNameRangeField != null) {
-                    vanillaSneakNameRangeField.setFloat(null, 32.0F);
-                }
+                if (vanillaSneakNameRangeField != null) vanillaSneakNameRangeField.setFloat(null, 32.0F);
                 vanillaTagSuppressed = false;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void ensureVanillaTagRangeFields(Minecraft client) {
-        if (vanillaTagRangeSearched || client == null) {
-            return;
-        }
+        if (vanillaTagRangeSearched || client == null) return;
         vanillaTagRangeSearched = true;
         for (Field f : client.getClass().getDeclaredFields()) {
             if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
             Object val;
-            try {
-                f.setAccessible(true);
-                val = f.get(client);
-            } catch (Throwable ignored) {
-                continue;
-            }
+            try { f.setAccessible(true); val = f.get(client); } catch (Throwable ignored) { continue; }
             if (val == null || val.getClass().isArray() || isSkippableClass(val.getClass())) continue;
-
-            // Scan RenderManager's Maps for any LivingEntityRenderer subclass
             Field[] subFields;
-            try {
-                subFields = val.getClass().getDeclaredFields();
-            } catch (Throwable ignored) {
-                continue;
-            }
+            try { subFields = val.getClass().getDeclaredFields(); } catch (Throwable ignored) { continue; }
             for (Field sf : subFields) {
                 if (Modifier.isStatic(sf.getModifiers()) || !Map.class.isAssignableFrom(sf.getType())) continue;
                 Object mapObj;
-                try {
-                    sf.setAccessible(true);
-                    mapObj = sf.get(val);
-                } catch (Throwable ignored) {
-                    continue;
-                }
+                try { sf.setAccessible(true); mapObj = sf.get(val); } catch (Throwable ignored) { continue; }
                 if (!(mapObj instanceof Map)) continue;
                 for (Object renderer : ((Map<?, ?>) mapObj).values()) {
-                    if (renderer == null) continue;
-                    if (bindStaticTagRangeFields(renderer.getClass())) {
-                        return;
-                    }
+                    if (renderer != null && bindStaticTagRangeFields(renderer.getClass())) return;
                 }
             }
         }
@@ -590,22 +789,15 @@ public class WorldVisualsRenderer {
         while (cls != null && cls != Object.class && !isSkippableClass(cls)) {
             Field f64 = null, f32 = null;
             Field[] fields;
-            try {
-                fields = cls.getDeclaredFields();
-            } catch (Throwable ignored) {
-                return false;
-            }
+            try { fields = cls.getDeclaredFields(); } catch (Throwable ignored) { return false; }
             for (Field f : fields) {
-                if (!Modifier.isStatic(f.getModifiers()) || Modifier.isFinal(f.getModifiers()) || f.getType() != float.class) {
-                    continue;
-                }
+                if (!Modifier.isStatic(f.getModifiers()) || Modifier.isFinal(f.getModifiers()) || f.getType() != float.class) continue;
                 try {
                     f.setAccessible(true);
                     float v = f.getFloat(null);
                     if (Math.abs(v - 64.0F) < 0.01F) f64 = f;
                     else if (Math.abs(v - 32.0F) < 0.01F) f32 = f;
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
             if (f64 != null && f32 != null) {
                 vanillaNameRangeField = f64;
@@ -618,21 +810,14 @@ public class WorldVisualsRenderer {
     }
 
     private static boolean hasLineOfSight(
-            Minecraft client,
-            double eyeX, double eyeY, double eyeZ,
-            double minX, double minY, double minZ,
-            double maxX, double maxY, double maxZ
+            Minecraft client, double eyeX, double eyeY, double eyeZ,
+            double minX, double minY, double minZ, double maxX, double maxY, double maxZ
     ) {
         ensureRayTrace(client.world);
-        if (worldRayTraceMethod == null || vec3Constructor == null) {
-            return true;
-        }
-        double cx = (minX + maxX) * 0.5D;
-        double cy = (minY + maxY) * 0.5D;
-        double cz = (minZ + maxZ) * 0.5D;
+        if (worldRayTraceMethod == null || vec3Constructor == null) return true;
+        double cx = (minX + maxX) * 0.5D, cy = (minY + maxY) * 0.5D, cz = (minZ + maxZ) * 0.5D;
         double headY = minY + (maxY - minY) * 0.85D;
         double feetY = minY + (maxY - minY) * 0.15D;
-
         if (isRayClear(client.world, eyeX, eyeY, eyeZ, cx, headY, cz)) return true;
         if (isRayClear(client.world, eyeX, eyeY, eyeZ, cx, cy, cz)) return true;
         if (isRayClear(client.world, eyeX, eyeY, eyeZ, cx, feetY, cz)) return true;
@@ -646,14 +831,10 @@ public class WorldVisualsRenderer {
             Object v0 = vec3Constructor.newInstance(x0, y0, z0);
             Object v1 = vec3Constructor.newInstance(x1, y1, z1);
             Object hit = worldRayTraceMethod.invoke(world, v0, v1, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE);
-            if (hit == null) {
-                return true;
-            }
+            if (hit == null) return true;
             if (hitTypeField != null) {
                 Object t = hitTypeField.get(hit);
-                if (t instanceof Enum && ((Enum<?>) t).ordinal() == 0) {
-                    return true;
-                }
+                if (t instanceof Enum && ((Enum<?>) t).ordinal() == 0) return true;
             }
             return false;
         } catch (Throwable ignored) {
@@ -662,59 +843,43 @@ public class WorldVisualsRenderer {
     }
 
     private static void ensureRayTrace(Object world) {
-        if (rayTraceSearched || world == null) {
-            return;
-        }
+        if (rayTraceSearched || world == null) return;
         rayTraceSearched = true;
         try {
             for (Method m : world.getClass().getMethods()) {
                 Class<?>[] p = m.getParameterTypes();
-                if (p.length == 5
-                        && p[0] == p[1]
-                        && !p[0].isPrimitive()
-                        && !isSkippableClass(p[0])
-                        && p[2] == boolean.class
-                        && p[3] == boolean.class
-                        && p[4] == boolean.class
-                        && m.getReturnType() != void.class
-                        && !m.getReturnType().isPrimitive()) {
+                if (p.length == 5 && p[0] == p[1] && !p[0].isPrimitive() && !isSkippableClass(p[0])
+                        && p[2] == boolean.class && p[3] == boolean.class && p[4] == boolean.class
+                        && m.getReturnType() != void.class && !m.getReturnType().isPrimitive()) {
                     try {
                         Constructor<?> ctor = p[0].getConstructor(double.class, double.class, double.class);
                         worldRayTraceMethod = m;
                         vec3Constructor = ctor;
                         return;
-                    } catch (Throwable ignored) {
-                    }
+                    } catch (Throwable ignored) {}
                 }
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static boolean isArmorStandEntity(Object entity, Class<?> livingBaseClass) {
         if (entity == null || livingBaseClass == null) return false;
         Class<?> cls = entity.getClass();
-        if (armorStandChecked && armorStandClass != null) {
-            return cls == armorStandClass;
-        }
+        if (armorStandChecked && armorStandClass != null) return cls == armorStandClass;
         if (cls.getSuperclass() != livingBaseClass) return false;
-
         int rotFields = 0;
         try {
             for (Field f : cls.getDeclaredFields()) {
                 if (Modifier.isStatic(f.getModifiers())) continue;
                 Class<?> ft = f.getType();
-                if (!ft.isPrimitive() && !ft.isArray() && !isSkippableClass(ft) && hasThreeFloats(ft)) {
-                    rotFields++;
-                }
+                if (!ft.isPrimitive() && !ft.isArray() && !isSkippableClass(ft) && hasThreeFloats(ft)) rotFields++;
             }
             if (rotFields >= 6) {
                 armorStandClass = cls;
                 armorStandChecked = true;
                 return true;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -726,31 +891,21 @@ public class WorldVisualsRenderer {
                 total++;
                 if (f.getType() == float.class) floats++;
             }
-        } catch (Throwable ignored) {
-            return false;
-        }
+        } catch (Throwable ignored) { return false; }
         return floats == 3 && total == 3;
     }
-
-    // ---------- Block Highlight & Face-Lock Helpers ----------
 
     public static int[] getCrosshairBlockAndSide(Minecraft client) {
         if (client == null || client.player == null) return null;
         Class<?> entityBase = HitJumpMod.getEntityBaseClass(client.player);
         Object hit = getCrosshairHitResult(client, entityBase);
-        if (hit == null || hitTypeField == null || hitSideField == null || hitBlockPosField == null) {
-            return null;
-        }
+        if (hit == null || hitTypeField == null || hitSideField == null || hitBlockPosField == null) return null;
         try {
             Object hitType = hitTypeField.get(hit);
-            if (!(hitType instanceof Enum) || ((Enum<?>) hitType).ordinal() != 1) {
-                return null;
-            }
+            if (!(hitType instanceof Enum) || ((Enum<?>) hitType).ordinal() != 1) return null;
             Object sideObj = hitSideField.get(hit);
             Object posObj = hitBlockPosField.get(hit);
-            if (!(sideObj instanceof Enum) || posObj == null) {
-                return null;
-            }
+            if (!(sideObj instanceof Enum) || posObj == null) return null;
             ensureBlockPosFields(posObj);
             if (blockPosXField == null) return null;
             return new int[]{
@@ -770,14 +925,10 @@ public class WorldVisualsRenderer {
             boolean drawOutline, boolean drawOverlay
     ) {
         Object hit = getCrosshairHitResult(client, entityBaseClass);
-        if (hit == null || hitTypeField == null || hitBlockPosField == null) {
-            return;
-        }
+        if (hit == null || hitTypeField == null || hitBlockPosField == null) return;
         try {
             Object hitType = hitTypeField.get(hit);
-            if (!(hitType instanceof Enum) || ((Enum<?>) hitType).ordinal() != 1) {
-                return;
-            }
+            if (!(hitType instanceof Enum) || ((Enum<?>) hitType).ordinal() != 1) return;
             Object posObj = hitBlockPosField.get(hit);
             if (posObj == null) return;
             ensureBlockPosFields(posObj);
@@ -827,14 +978,11 @@ public class WorldVisualsRenderer {
                 float b = (config.blockOverlayColor & 0xFF) / 255.0F;
                 float a = config.blockOverlayOpacity / 100.0F;
 
-                if (config.blockOverlayBlendMode == 1) {
-                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
-                } else if (config.blockOverlayBlendMode == 2) {
+                if (config.blockOverlayBlendMode == 1) GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
+                else if (config.blockOverlayBlendMode == 2) {
                     GL11.glBlendFunc(GL11.GL_ONE_MINUS_DST_COLOR, GL11.GL_ONE_MINUS_SRC_COLOR);
                     r *= a; g *= a; b *= a;
-                } else {
-                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                }
+                } else GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
                 if (config.blockOverlayFaceOnly && sideOrdinal >= 0 && sideOrdinal <= 5) {
                     GL11.glEnable(GL11.GL_DEPTH_TEST);
@@ -848,13 +996,20 @@ public class WorldVisualsRenderer {
             }
 
             if (drawOutline) {
+                GL11.glEnable(GL11.GL_DEPTH_TEST);
+                GL11.glDepthFunc(GL11.GL_LEQUAL);
+
+                if (config.worldGlowEnabled) {
+                    GlowHelper.drawBoxGlow3D(x0, y0, z0, x1, y1, z1,
+                            config.blockOutlineColor, config.worldGlowStrength, config.worldGlowOpacity);
+                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                }
+
                 float r = ((config.blockOutlineColor >> 16) & 0xFF) / 255.0F;
                 float g = ((config.blockOutlineColor >> 8) & 0xFF) / 255.0F;
                 float b = (config.blockOutlineColor & 0xFF) / 255.0F;
                 float a = config.blockOutlineOpacity / 100.0F;
 
-                GL11.glEnable(GL11.GL_DEPTH_TEST);
-                GL11.glDepthFunc(GL11.GL_LEQUAL);
                 GL11.glEnable(GL11.GL_LINE_SMOOTH);
                 GL11.glLineWidth(config.blockOutlineWidth / 10.0F);
                 GL11.glColor4f(r, g, b, a);
@@ -877,8 +1032,7 @@ public class WorldVisualsRenderer {
                 GL11.glEnd();
                 GL11.glDisable(GL11.GL_LINE_SMOOTH);
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void drawSingleBlockFace(
@@ -956,8 +1110,7 @@ public class WorldVisualsRenderer {
                     foundType.setAccessible(true); foundSide.setAccessible(true); foundPos.setAccessible(true);
                     hitResultField = f; hitTypeField = foundType; hitSideField = foundSide; hitBlockPosField = foundPos;
                     return val;
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
         }
         return null;
@@ -997,8 +1150,7 @@ public class WorldVisualsRenderer {
                 try {
                     ints[0].setAccessible(true); ints[1].setAccessible(true); ints[2].setAccessible(true);
                     blockPosXField = ints[0]; blockPosYField = ints[1]; blockPosZField = ints[2];
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
                 return;
             }
             c = c.getSuperclass();
@@ -1035,8 +1187,7 @@ public class WorldVisualsRenderer {
                     }
                     if (blockSelectedBoxMethod != null) break;
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
         if (worldGetBlockStateMethod != null && stateGetBlockMethod != null && blockSelectedBoxMethod != null) {
             try {
@@ -1045,8 +1196,7 @@ public class WorldVisualsRenderer {
                     Object block = stateGetBlockMethod.invoke(state);
                     if (block != null) return blockSelectedBoxMethod.invoke(block, client.world, posObj);
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
         return null;
     }
@@ -1141,16 +1291,13 @@ public class WorldVisualsRenderer {
             return;
         }
 
-        // Base anchor is nametag Y = 0; Enchant Info sits above/below via enchantOffsetY; Distance sits above via distanceOffsetY
         if (entry.nameLine != null) {
             drawSingleTagLine(entry.nameLine, 0, 0xFFFFFFFF, bgR, bgG, bgB, bgA);
         }
-
         if (entry.enchantLine != null) {
             int enchY = (entry.nameLine != null ? 12 : 0) - config.enchantOffsetY;
             drawSingleTagLine(entry.enchantLine, enchY, 0xFF7BE8FF, 0.0F, 0.0F, 0.0F, Math.max(0.25F, bgA));
         }
-
         if (entry.distanceLine != null) {
             int distY = (entry.nameLine != null ? -12 : 0) - config.distanceOffsetY;
             drawSingleTagLine(entry.distanceLine, distY, 0xFFD6E4FF, 0.0F, 0.0F, 0.0F, Math.max(0.22F, bgA * 0.85F));
@@ -1188,8 +1335,7 @@ public class WorldVisualsRenderer {
                 byte flags = ((Byte) dataWatcherGetByteMethod.invoke(dw, 0)).byteValue();
                 return (flags & 0x20) != 0;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -1216,8 +1362,7 @@ public class WorldVisualsRenderer {
                 tntClassChecked = true;
                 return true;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -1226,17 +1371,11 @@ public class WorldVisualsRenderer {
         try { return tntFuseField.getInt(tntEntity); } catch (Throwable ignored) { return -1; }
     }
 
-    // ---------- Held Weapon (Sharpness/KB/FA/Bow) + Armor Enchantment Summary ----------
-
     private static String getCombatEnchantSummary(Object entity, boolean includeWeapon) {
         String weaponPart = includeWeapon ? getHeldWeaponEnchants(entity) : null;
         String armorPart = getArmorEnchantSummary(entity);
-        if (weaponPart != null && armorPart != null) {
-            return "\u00A7e" + weaponPart + " \u00A77| \u00A7b" + armorPart;
-        }
-        if (weaponPart != null) {
-            return "\u00A7e" + weaponPart;
-        }
+        if (weaponPart != null && armorPart != null) return "\u00A7e" + weaponPart + " \u00A77| \u00A7b" + armorPart;
+        if (weaponPart != null) return "\u00A7e" + weaponPart;
         return armorPart;
     }
 
@@ -1296,13 +1435,10 @@ public class WorldVisualsRenderer {
             Object res = entityGetInventoryMethod.invoke(entity);
             if (!(res instanceof Object[])) return null;
             inv = (Object[]) res;
-        } catch (Throwable ignored) {
-            return null;
-        }
+        } catch (Throwable ignored) { return null; }
         if (inv.length < 4) return null;
 
-        int startIdx = inv.length - 1;
-        int endIdx = inv.length - 4;
+        int startIdx = inv.length - 1, endIdx = inv.length - 4;
         boolean hasAnyArmor = false;
         StringBuilder sb = new StringBuilder();
         for (int i = startIdx; i >= endIdx; i--) {
@@ -1395,8 +1531,7 @@ public class WorldVisualsRenderer {
                     return;
                 }
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     public static int getTextWidth(String text) {
@@ -1422,7 +1557,6 @@ public class WorldVisualsRenderer {
             Object val;
             try { f.setAccessible(true); val = f.get(client); } catch (Throwable ignored) { continue; }
             if (val == null || val.getClass().isArray() || isSkippableClass(val.getClass())) continue;
-
             Method foundWidth = null, foundShadow = null, foundPlain = null;
             try {
                 for (Method m : val.getClass().getMethods()) {
@@ -1434,20 +1568,19 @@ public class WorldVisualsRenderer {
                 }
             } catch (Throwable ignored) { continue; }
             if (foundWidth != null && foundShadow != null && foundPlain != null) {
-                textRendererObj = val;
-                textGetWidthMethod = foundWidth;
-                textDrawShadowMethod = foundShadow;
-                return;
+                textRendererObj = val; textGetWidthMethod = foundWidth; textDrawShadowMethod = foundShadow; return;
             }
         }
     }
 
     private static String getEntityTagLabel(Object entity, boolean isPlayer) {
         if (isPlayer) {
+            String rawProfile = getPlayerProfileName(entity);
             String display = getFormattedDisplayName(entity);
-            return (display != null && !display.trim().isEmpty()) ? display : getPlayerProfileName(entity);
+            String base = (display != null && !display.trim().isEmpty()) ? display : rawProfile;
+            return NickSpoofer.sanitizePlayerLabel(base, rawProfile, false);
         }
-        String custom = getCustomNameTag(entity);
+        String custom = NickSpoofer.sanitize(getCustomNameTag(entity));
         return (custom != null && !custom.trim().isEmpty()) ? custom : null;
     }
 
@@ -1459,8 +1592,7 @@ public class WorldVisualsRenderer {
                 Object val = dataWatcherGetStringMethod.invoke(dw, 2);
                 return (val instanceof String) ? (String) val : null;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -1472,8 +1604,7 @@ public class WorldVisualsRenderer {
                 Object name = gameProfileGetNameMethod.invoke(profile);
                 return (name instanceof String) ? (String) name : null;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -1496,8 +1627,7 @@ public class WorldVisualsRenderer {
                             if (s.indexOf('\u00A7') >= 0) { best = m; break; }
                             if (s.length() > bestVal.length()) { best = m; bestVal = s; }
                         }
-                    } catch (Throwable ignored) {
-                    }
+                    } catch (Throwable ignored) {}
                 }
                 textFormattedMethod = best;
             }
@@ -1505,8 +1635,7 @@ public class WorldVisualsRenderer {
                 Object res = textFormattedMethod.invoke(textObj);
                 if (res instanceof String) return (String) res;
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -1551,25 +1680,20 @@ public class WorldVisualsRenderer {
                         entityGetInventoryMethod = m;
                     }
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
 
-        // Bind EntityLivingBase.getHeldItem() uniquely via ItemStack class from getInventory()
         if (livingBaseClass != null && entityGetInventoryMethod != null) {
             Class<?> itemStackClass = entityGetInventoryMethod.getReturnType().getComponentType();
             try {
                 for (Method m : livingBaseClass.getDeclaredMethods()) {
-                    if (Modifier.isPublic(m.getModifiers())
-                            && !Modifier.isStatic(m.getModifiers())
-                            && m.getParameterTypes().length == 0
-                            && m.getReturnType() == itemStackClass) {
+                    if (Modifier.isPublic(m.getModifiers()) && !Modifier.isStatic(m.getModifiers())
+                            && m.getParameterTypes().length == 0 && m.getReturnType() == itemStackClass) {
                         entityGetHeldItemMethod = m;
                         break;
                     }
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
 
         if (playerBaseClass != null) {
@@ -1583,8 +1707,7 @@ public class WorldVisualsRenderer {
                         break;
                     }
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -1605,8 +1728,7 @@ public class WorldVisualsRenderer {
                 boxMinXField = doubles[0]; boxMinYField = doubles[1]; boxMinZField = doubles[2];
                 boxMaxXField = doubles[3]; boxMaxYField = doubles[4]; boxMaxZField = doubles[5];
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static List<?> getLoadedEntityList(Minecraft client) {
