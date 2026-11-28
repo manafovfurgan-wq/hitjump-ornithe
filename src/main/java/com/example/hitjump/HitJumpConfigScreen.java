@@ -1492,26 +1492,144 @@ public class HitJumpConfigScreen extends Screen {
         return y;
     }
 
-    // ---------- 8. ANALYTICS (Ready for Wave 4 Telemetry Engine) ----------
+    // ---------- 8. ANALYTICS (Live & Saved Match Telemetry) ----------
 
     private int renderAnalyticsTab(HitJumpConfig c, int sub, int x, int y, int w, int mx, int my, String filter) {
-        if (matchesFilter(filter, "analytics pvp rating gamesense checklist compliance kills finals health dealt taken regen blocks bought habits")) {
-            String title = (sub == 1) ? "Coach Checklist & Match Timeline"
-                    : (sub == 2 ? "Detailed Combat & Economy Telemetry"
-                    : (sub == 3 ? "Career Habits & Anti-Tilt Tracker" : "Match Overview — PvP & Gamesense Ratings"));
-            int cardH = 114;
-            drawCard(x, y, w, cardH, title);
-            int iy = y + 26;
-            drawLeftText("PvP Skill Rating: --/100   |   Gamesense Rating: --/100", x + 12, iy, 0x7CE4FF);
-            iy += 16;
-            drawLeftText("Coach Checklist Compliance: --%   |   Hotbar Consistency: --%", x + 12, iy, 0x8CFF9B);
-            iy += 16;
-            drawLeftText("Kills: 0 | Finals: 0 | Beds: 0 | HP Dealt/Taken/Regen: 0 / 0 / 0", x + 12, iy, 0xD8DCE4);
-            iy += 16;
-            drawLeftText("Blocks Used: 0 | Items Bought: 0   (Live tracking activates in Wave 2-5)", x + 12, iy, 0x9AA2B0);
+        CoachAnalytics.HistoryData hist = CoachAnalytics.getHistory();
+        CoachAnalytics.MatchRecord live = CoachAnalytics.getCurrentMatch();
+        CoachAnalytics.MatchRecord viewRec = (live != null && (live.kills > 0 || live.finalKills > 0
+                || live.bedsBroken > 0 || live.deaths > 0 || live.blocksUsed > 0 || live.itemsBought > 0
+                || live.healthDealt > 0.0F || live.healthTaken > 0.0F))
+                ? live
+                : (!hist.matches.isEmpty() ? hist.matches.get(hist.matches.size() - 1) : live);
+
+        // Sub 0: Overview (Ratings, Summary Counts, Next Focus)
+        if (showSub(sub, 0) && matchesFilter(filter, "analytics overview pvp rating gamesense compliance consistency kills finals beds deaths focus")) {
+            int cardH = 128;
+            drawCard(x, y, w, cardH, "Match Overview — Ratings & Summary");
+            int iy = y + 25;
+            String pvpStr = viewRec.pvpRating + "/100 (" + gradeForScore(viewRec.pvpRating) + ")";
+            String gsStr = viewRec.gamesenseRating + "/100 (" + gradeForScore(viewRec.gamesenseRating) + ")";
+            drawLeftText("PvP Rating: \u00A7b" + pvpStr + " \u00A7f| Gamesense: \u00A7a" + gsStr, x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Compliance: \u00A7e" + viewRec.complianceRating + "% \u00A7f| Hotbar Consistency: \u00A7d" + viewRec.hotbarConsistency + "%", x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Kills: " + viewRec.kills + "  |  Final Kills: " + viewRec.finalKills
+                    + "  |  Beds Broken: " + viewRec.bedsBroken + "  |  Deaths: " + viewRec.deaths, x + 12, iy, 0xD0D6E0);
+            iy += 15;
+            String goal = (viewRec.focusGoal != null && !viewRec.focusGoal.isEmpty()) ? viewRec.focusGoal : hist.currentFocusGoal;
+            drawLeftText("Focus Goal: \u00A7e" + trimToWidth(goal, w - 86), x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Result: " + viewRec.result + " (" + hist.matches.size() + " saved matches)", x + 12, iy, 0x9AA2B0);
             y += cardH + 8;
         }
+
+        // Sub 1: Checklist & Timeline
+        if (showSub(sub, 1) && matchesFilter(filter, "analytics checklist compliance followed missed timeline events history")) {
+            List<CoachAnalytics.ChecklistEntry> checks = CoachAnalytics.getChecklist();
+            int checkRows = Math.min(8, checks.size());
+            int checkCardH = 44 + Math.max(1, checkRows) * 14;
+            drawCard(x, y, w, checkCardH, "Coach Checklist (" + live.checklistFollowed + " Followed / " + live.checklistMissed + " Missed)");
+            int iy = y + 24;
+            if (checks.isEmpty()) {
+                drawLeftText("No live checklist prompts yet — play a Bedwars match to track calls.", x + 12, iy, 0x9AA2B0);
+            } else {
+                int start = Math.max(0, checks.size() - checkRows);
+                for (int i = checks.size() - 1; i >= start; i--) {
+                    CoachAnalytics.ChecklistEntry ce = checks.get(i);
+                    String badge = (ce.status == CoachAnalytics.STATUS_FOLLOWED) ? "\u00A7a[V] "
+                            : (ce.status == CoachAnalytics.STATUS_MISSED ? "\u00A7c[X] " : "\u00A7e[..] ");
+                    drawLeftText(badge + "\u00A7f" + trimToWidth(ce.summary, w - 34), x + 12, iy, 0xE6EAF2);
+                    iy += 14;
+                }
+            }
+            y += checkCardH + 8;
+
+            List<CoachAnalytics.TimelineEvent> events = CoachAnalytics.getTimeline();
+            int evRows = Math.min(8, events.size());
+            int evCardH = 44 + Math.max(1, evRows) * 14;
+            drawCard(x, y, w, evCardH, "Timestamped Match Timeline");
+            iy = y + 24;
+            if (events.isEmpty()) {
+                drawLeftText("Timeline populates automatically with kills, beds, deaths & checklist checks.", x + 12, iy, 0x9AA2B0);
+            } else {
+                for (int i = 0; i < evRows; i++) {
+                    CoachAnalytics.TimelineEvent ev = events.get(i);
+                    drawLeftText("\u00A77[" + ev.matchClock + "] \u00A7b" + ev.tag + " \u00A7f" + trimToWidth(ev.text, w - 80),
+                            x + 12, iy, 0xE6EAF2);
+                    iy += 14;
+                }
+            }
+            y += evCardH + 8;
+        }
+
+        // Sub 2: Combat & Economy Telemetry
+        if (showSub(sub, 2) && matchesFilter(filter, "analytics combat stats health dealt taken regenerated blocks used items bought loot lost")) {
+            int cardH = 128;
+            drawCard(x, y, w, cardH, "Combat & Economy Telemetry");
+            int iy = y + 25;
+            drawLeftText("Health Dealt: \u00A7c" + String.format("%.1f", viewRec.healthDealt)
+                    + " HP \u00A7f| Health Taken: \u00A76" + String.format("%.1f", viewRec.healthTaken) + " HP", x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Health Regenerated: \u00A7a" + String.format("%.1f", viewRec.healthRegenerated) + " HP", x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Blocks Used: \u00A7e" + viewRec.blocksUsed
+                    + " \u00A7f| Items Bought: \u00A7b" + viewRec.itemsBought, x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Loot Lost on Death: \u00A7b" + viewRec.diamondsLostOnDeath + "d  "
+                    + "\u00A7a" + viewRec.emeraldsLostOnDeath + "e  "
+                    + "\u00A76" + viewRec.goldLostOnDeath + "g", x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Saved locally to config/hitjump_coach_history.json", x + 12, iy, 0x9AA2B0);
+            y += cardH + 8;
+        }
+
+        // Sub 3: Career Habits & History Management
+        if (showSub(sub, 3) && matchesFilter(filter, "analytics career habits averages history clear reset anti tilt")) {
+            int count = hist.matches.size();
+            int avgPvp = 75, avgGs = 75, avgComp = 100;
+            if (count > 0) {
+                int sPvp = 0, sGs = 0, sComp = 0;
+                for (int i = 0; i < count; i++) {
+                    CoachAnalytics.MatchRecord mr = hist.matches.get(i);
+                    sPvp += mr.pvpRating;
+                    sGs += mr.gamesenseRating;
+                    sComp += mr.complianceRating;
+                }
+                avgPvp = Math.round(sPvp / (float) count);
+                avgGs = Math.round(sGs / (float) count);
+                avgComp = Math.round(sComp / (float) count);
+            }
+            int cardH = 128;
+            drawCard(x, y, w, cardH, "Career Habits (" + count + " Matches Recorded)");
+            int iy = y + 25;
+            drawLeftText("Avg PvP: \u00A7b" + avgPvp + " \u00A7f| Avg Gamesense: \u00A7a" + avgGs
+                    + " \u00A7f| Avg Compliance: \u00A7e" + avgComp + "%", x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Active Habit Goal: \u00A7e" + trimToWidth(hist.currentFocusGoal, w - 102), x + 12, iy, 0xE6EAF2);
+            iy += 15;
+            drawLeftText("Quick-Loss Streak: " + hist.consecutiveQuickLosses, x + 12, iy, 0xD0D6E0);
+            iy += 20;
+
+            boolean hoverClear = this.mouseInViewport && isInside(mx, my, x + 10, iy, 136, 18);
+            fillRect(x + 10, iy, x + 146, iy + 18,
+                    hoverClear ? 0.56F : 0.34F, hoverClear ? 0.18F : 0.14F, hoverClear ? 0.18F : 0.15F, 1.0F);
+            this.drawCenteredString(this.textRenderer, "Clear Match History", x + 78, iy + 5, 0xFFFFFF);
+            if (this.leftJustClicked && hoverClear) {
+                CoachAnalytics.clearHistory();
+            }
+            y += cardH + 8;
+        }
+
         return y;
+    }
+
+    private String gradeForScore(int score) {
+        if (score >= 92) return "S+";
+        if (score >= 85) return "A";
+        if (score >= 72) return "B";
+        if (score >= 55) return "C";
+        return "D";
     }
 
     // ---------- 9. AUDIO ----------
