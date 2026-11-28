@@ -164,7 +164,7 @@ public class HitJumpMod implements ClientModInitializer {
         HudSuiteRenderer.pollInputs();
         BedwarsAdvisor.tick(client);
 		CoachEngine.tick(client);
-        WorldEnvOptimizer.onClientTick(client);
+        WorldEnvOptimizer.onRenderTick(client);
         CompanionPetsRenderer.tick(client);
 
         // Night Vision / Fullbright
