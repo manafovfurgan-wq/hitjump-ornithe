@@ -163,6 +163,7 @@ public class HitJumpMod implements ClientModInitializer {
         SoundMixer.processActiveSounds(client);
         HudSuiteRenderer.pollInputs();
         BedwarsAdvisor.tick(client);
+		CoachEngine.tick(client);
         WorldEnvOptimizer.onClientTick(client);
         CompanionPetsRenderer.tick(client);
 
@@ -865,6 +866,7 @@ public class HitJumpMod implements ClientModInitializer {
 
     public static void onBeforeAttack(Minecraft client) {
         if (client == null || client.player == null || client.world == null) return;
+		CoachEngine.markSelfAction();
         HitJumpConfig config = HitJumpConfig.getInstance();
         if (config.headFixEnabled) syncHeadYawInternal(client);
         if (config.noHitDelayEnabled) applyNoHitDelay(client, config.hitDelayTicks);
