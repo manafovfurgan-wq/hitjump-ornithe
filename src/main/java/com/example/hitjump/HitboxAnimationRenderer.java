@@ -3,21 +3,11 @@ package com.example.hitjump;
 import org.lwjgl.opengl.GL11;
 
 import java.awt.Color;
-import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 public class HitboxAnimationRenderer {
-    // Styles:
-    // 0 = Target Ring (Up & Down Sweep + Glow Trail)
-    // 1 = Orbiting Halo (Dual Tilted Spinning Rings)
-    // 2 = Double Helix Spiral
-    // 3 = Lock-On Brackets (Spinning & Pulsing Corners)
-    // 4 = Vortex Rings (Rising Stacked Pulses)
-
-    private static final Map<Object, Long> entityFirstSeenMs = new IdentityHashMap<Object, Long>();
-    private static final Map<Object, Long> entityLastSeenMs = new IdentityHashMap<Object, Long>();
-    private static int pruneTick = 0;
+    private static final Map<Object, Long> FIRST_SEEN_MS = new WeakHashMap<Object, Long>();
 
     public static void renderEntityAura(
             Object entity,
@@ -25,77 +15,106 @@ public class HitboxAnimationRenderer {
             double maxX, double maxY, double maxZ,
             HitJumpConfig config
     ) {
-        if (!config.hitboxAnimEnabled) {
+        if (config == null || !config.hitboxAnimEnabled || config.hitboxAnimOpacity <= 0) {
             return;
         }
 
         long now = System.currentTimeMillis();
-        float fade = 1.0F;
-        if (config.hitboxAnimFadeIn && entity != null) {
-            Long first = entityFirstSeenMs.get(entity);
-            Long last = entityLastSeenMs.get(entity);
-            if (first == null || last == null || (now - last.longValue()) > 350L) {
-                first = now;
-                entityFirstSeenMs.put(entity, first);
+        float ease = 1.0F;
+        if (config.hitboxAnimFadeIn && config.hitboxAnimEaseInMs > 0) {
+            Long seen = FIRST_SEEN_MS.get(entity);
+            if (seen == null) {
+                seen = Long.valueOf(now);
+                FIRST_SEEN_MS.put(entity, seen);
             }
-            entityLastSeenMs.put(entity, now);
-            float t = (now - first.longValue()) / 220.0F;
-            if (t < 0.0F) t = 0.0F;
-            if (t > 1.0F) t = 1.0F;
-            fade = 1.0F - (1.0F - t) * (1.0F - t) * (1.0F - t);
+            float t = (now - seen.longValue()) / (float) config.hitboxAnimEaseInMs;
+            if (t < 1.0F) {
+                float c = Math.max(0.0F, t);
+                ease = 1.0F - (1.0F - c) * (1.0F - c);
+            }
         }
 
-        pruneTick++;
-        if (pruneTick >= 240) {
-            pruneTick = 0;
-            pruneStaleEntries(now);
-        }
+        float baseAlpha = (config.hitboxAnimOpacity / 100.0F) * ease;
+        if (baseAlpha <= 0.01F) return;
 
         double cx = (minX + maxX) * 0.5D;
         double cz = (minZ + maxZ) * 0.5D;
-        double halfW = Math.max(maxX - minX, maxZ - minZ) * 0.5D;
-        double height = Math.max(0.2D, maxY - minY);
+        double halfW = Math.max(0.28D, (maxX - minX) * 0.5D);
+        double height = Math.max(0.5D, maxY - minY);
         double pad = config.hitboxAnimRadiusPad / 100.0D;
-        double radius = (halfW * 1.18D) + pad;
-
-        if (config.hitboxAnimFadeIn && fade < 1.0F) {
-            radius *= (0.72D + 0.28D * fade);
-        }
+        double radius = halfW + 0.14D + pad;
 
         double speed = config.hitboxAnimSpeed / 100.0D;
-        double timeSec = (now / 1000.0D) * speed;
+        double timeSec = (now % 100000L) / 1000.0D * speed;
         float lineWidth = Math.max(1.0F, config.hitboxAnimLineWidth / 10.0F);
-        int baseRgb = config.hitboxAnimColor & 0xFFFFFF;
+        int staticRgb = config.hitboxAnimColor & 0xFFFFFF;
         boolean chroma = config.hitboxAnimChroma;
 
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glDisable(GL11.GL_CULL_FACE);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glEnable(GL11.GL_LINE_SMOOTH);
-        GL11.glShadeModel(GL11.GL_SMOOTH);
-        GL11.glLineWidth(lineWidth);
+        if (config.worldGlowEnabled && config.worldGlowOpacity > 0 && config.hitboxAnimStyle != 0) {
+            double sweepY = minY + ((Math.sin(timeSec * 2.2D) * 0.5D + 0.5D) * height);
+            GlowHelper.drawBoxGlow3D(
+                    cx - radius, sweepY - 0.04D, cz - radius,
+                    cx + radius, sweepY + 0.04D, cz + radius,
+                    resolveColor(staticRgb, chroma, 0.0F),
+                    Math.min(3, config.worldGlowStrength),
+                    Math.round(config.worldGlowOpacity * ease)
+            );
+        }
 
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT);
         try {
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_LINE_SMOOTH);
+            GL11.glLineWidth(lineWidth);
+
             switch (config.hitboxAnimStyle) {
-                case 0:
-                    drawTargetRingSweep(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                case 0: // Target Ring (sweeping vertical ring)
+                    drawRing(cx, minY + ((Math.sin(timeSec * 2.4D) * 0.5D + 0.5D) * height), cz,
+                            radius * (0.92F + 0.12F * ease), 36, staticRgb, chroma, 0.0F, baseAlpha);
                     break;
-                case 1:
-                    drawOrbitingHalo(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                case 1: // Orbiting Halo
+                    drawRing(cx, minY + height + 0.24D + Math.sin(timeSec * 3.0D) * 0.06D, cz,
+                            radius * 0.72D, 32, staticRgb, chroma, 0.0F, baseAlpha);
                     break;
-                case 2:
-                    drawDoubleHelix(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                case 2: // Double Helix
+                    drawHelixStrand(cx, minY, cz, radius * 1.05D, height, timeSec * 2.6D, 0.0D, staticRgb, chroma, baseAlpha);
+                    drawHelixStrand(cx, minY, cz, radius * 1.05D, height, timeSec * 2.6D, Math.PI, staticRgb, chroma, baseAlpha);
                     break;
-                case 3:
-                    drawLockOnBrackets(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                case 3: // Lock Brackets
+                    drawLockBrackets(cx, minY, cz, radius * 1.08D, height, timeSec * 1.8D, staticRgb, chroma, baseAlpha);
                     break;
-                case 4:
-                    drawVortexRings(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                case 4: // Vortex Rings
+                    for (int rIdx = 0; rIdx < 3; rIdx++) {
+                        double frac = ((timeSec * 0.65D + rIdx / 3.0D) % 1.0D);
+                        drawRing(cx, minY + frac * height, cz, radius * (1.18D - frac * 0.35D),
+                                28, staticRgb, chroma, (float) rIdx * 0.25F, baseAlpha * (1.0F - (float) frac * 0.4F));
+                    }
                     break;
+                case 5: // Radar Sweep
+                    drawRadarSweep(cx, minY + height * 0.5D, cz, radius * 1.15D, timeSec * 3.4D, staticRgb, chroma, baseAlpha);
+                    break;
+                case 6: // Orbital Cubes (3 orbiting satellites)
+                    for (int k = 0; k < 3; k++) {
+                        double ang = timeSec * 2.5D + (Math.PI * 2.0D * k) / 3.0D;
+                        double ox = cx + Math.cos(ang) * radius * 1.12D;
+                        double oz = cz + Math.sin(ang) * radius * 1.12D;
+                        double oy = minY + height * (0.35D + 0.30D * Math.sin(timeSec * 3.0D + k));
+                        drawMiniCube(ox, oy, oz, 0.11D, staticRgb, chroma, k * 0.3F, baseAlpha);
+                    }
+                    break;
+                case 7: // Crystal Cage (rotating octahedral frame)
+                    drawCrystalCage(cx, minY + height * 0.5D, cz, radius * 1.12D, height * 0.52D,
+                            timeSec * 1.9D, staticRgb, chroma, baseAlpha);
+                    break;
+                case 8: // Shockwave (expanding pulse rings at feet)
                 default:
-                    drawTargetRingSweep(cx, minY, cz, height, radius, timeSec, baseRgb, chroma, fade);
+                    for (int w = 0; w < 2; w++) {
+                        double p = ((timeSec * 0.9D + w * 0.5D) % 1.0D);
+                        drawRing(cx, minY + 0.04D, cz, radius * (0.65D + p * 0.95D),
+                                32, staticRgb, chroma, (float) w * 0.4F, baseAlpha * (1.0F - (float) p * 0.75F));
+                    }
                     break;
             }
         } finally {
@@ -104,214 +123,107 @@ public class HitboxAnimationRenderer {
         }
     }
 
-    private static void drawTargetRingSweep(
-            double cx, double minY, double cz, double height, double radius,
-            double timeSec, int baseRgb, boolean chroma, float fade
-    ) {
-        double phase = timeSec * 2.6D;
-        double normY = 0.5D - 0.5D * Math.cos(phase);
-        double ringY = minY + normY * height;
-        double velocity = Math.sin(phase);
-        double trailSpan = Math.min(height * 0.34D, 0.55D) * Math.abs(velocity);
-        double trailY = (velocity >= 0.0D) ? Math.max(minY, ringY - trailSpan) : Math.min(minY + height, ringY + trailSpan);
-
-        int segments = 40;
-        double spinOffset = timeSec * 1.4D;
-
-        if (Math.abs(ringY - trailY) > 0.01D) {
-            GL11.glBegin(GL11.GL_QUAD_STRIP);
-            for (int i = 0; i <= segments; i++) {
-                double frac = (double) i / (double) segments;
-                double ang = frac * Math.PI * 2.0D + spinOffset;
-                double px = cx + Math.cos(ang) * radius;
-                double pz = cz + Math.sin(ang) * radius;
-                int rgb = resolveColor(baseRgb, chroma, frac, timeSec);
-                float r = ((rgb >> 16) & 0xFF) / 255.0F;
-                float g = ((rgb >> 8) & 0xFF) / 255.0F;
-                float b = (rgb & 0xFF) / 255.0F;
-
-                GL11.glColor4f(r, g, b, 0.38F * fade);
-                GL11.glVertex3d(px, ringY, pz);
-                GL11.glColor4f(r, g, b, 0.0F);
-                GL11.glVertex3d(px, trailY, pz);
-            }
-            GL11.glEnd();
-        }
-
+    private static void drawRing(double cx, double y, double cz, double rad, int segs,
+                                 int staticRgb, boolean chroma, float hueShift, float alpha) {
         GL11.glBegin(GL11.GL_LINE_LOOP);
-        for (int i = 0; i < segments; i++) {
-            double frac = (double) i / (double) segments;
-            double ang = frac * Math.PI * 2.0D + spinOffset;
-            setGlColor(resolveColor(baseRgb, chroma, frac, timeSec), 0.96F * fade);
-            GL11.glVertex3d(cx + Math.cos(ang) * radius, ringY, cz + Math.sin(ang) * radius);
+        for (int i = 0; i < segs; i++) {
+            float ratio = i / (float) segs;
+            int rgb = resolveColor(staticRgb, chroma, ratio + hueShift);
+            GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+            double ang = (Math.PI * 2.0D * i) / segs;
+            GL11.glVertex3d(cx + Math.cos(ang) * rad, y, cz + Math.sin(ang) * rad);
         }
         GL11.glEnd();
     }
 
-    private static void drawOrbitingHalo(
-            double cx, double minY, double cz, double height, double radius,
-            double timeSec, int baseRgb, boolean chroma, float fade
-    ) {
-        double midY = minY + height * 0.52D;
-        double tilt = Math.min(height * 0.32D, 0.55D);
-        int segments = 44;
-
-        double spin1 = timeSec * 2.4D;
-        GL11.glBegin(GL11.GL_LINE_LOOP);
-        for (int i = 0; i < segments; i++) {
-            double frac = (double) i / (double) segments;
-            double ang = frac * Math.PI * 2.0D;
-            double rx = cx + Math.cos(ang + spin1) * radius;
-            double rz = cz + Math.sin(ang + spin1) * radius;
-            double ry = midY + Math.sin(ang) * tilt;
-            setGlColor(resolveColor(baseRgb, chroma, frac, timeSec), 0.95F * fade);
-            GL11.glVertex3d(rx, ry, rz);
-        }
-        GL11.glEnd();
-
-        double spin2 = -timeSec * 1.9D;
-        GL11.glBegin(GL11.GL_LINE_LOOP);
-        for (int i = 0; i < segments; i++) {
-            double frac = (double) i / (double) segments;
-            double ang = frac * Math.PI * 2.0D;
-            double rx = cx + Math.cos(ang + spin2) * (radius * 0.94D);
-            double rz = cz + Math.sin(ang + spin2) * (radius * 0.94D);
-            double ry = midY - Math.sin(ang) * (tilt * 0.85D);
-            setGlColor(resolveColor(baseRgb, chroma, frac + 0.5D, timeSec), 0.78F * fade);
-            GL11.glVertex3d(rx, ry, rz);
-        }
-        GL11.glEnd();
-
-        double footY = minY + 0.04D;
-        double pulseR = radius * (0.96D + 0.06D * Math.sin(timeSec * 3.5D));
-        GL11.glBegin(GL11.GL_LINE_LOOP);
-        for (int i = 0; i < segments; i++) {
-            double frac = (double) i / (double) segments;
-            double ang = frac * Math.PI * 2.0D + spin1 * 0.5D;
-            setGlColor(resolveColor(baseRgb, chroma, frac, timeSec), 0.60F * fade);
-            GL11.glVertex3d(cx + Math.cos(ang) * pulseR, footY, cz + Math.sin(ang) * pulseR);
+    private static void drawHelixStrand(double cx, double minY, double cz, double rad, double height,
+                                         double phase, double offset, int staticRgb, boolean chroma, float alpha) {
+        int steps = 28;
+        GL11.glBegin(GL11.GL_LINE_STRIP);
+        for (int i = 0; i <= steps; i++) {
+            float frac = i / (float) steps;
+            int rgb = resolveColor(staticRgb, chroma, frac);
+            GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+            double ang = phase + offset + frac * Math.PI * 4.0D;
+            GL11.glVertex3d(cx + Math.cos(ang) * rad, minY + frac * height, cz + Math.sin(ang) * rad);
         }
         GL11.glEnd();
     }
 
-    private static void drawDoubleHelix(
-            double cx, double minY, double cz, double height, double radius,
-            double timeSec, int baseRgb, boolean chroma, float fade
-    ) {
-        int steps = 44;
-        double turns = 2.0D;
-        double spin = timeSec * 3.2D;
-
-        for (int strand = 0; strand < 2; strand++) {
-            double strandOffset = strand * Math.PI;
+    private static void drawLockBrackets(double cx, double minY, double cz, double rad, double height,
+                                         double yaw, int staticRgb, boolean chroma, float alpha) {
+        int rgb = resolveColor(staticRgb, chroma, 0.0F);
+        GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+        double yBot = minY + 0.12D, yTop = minY + height - 0.12D, arm = Math.min(0.28D, height * 0.20D);
+        for (int c = 0; c < 4; c++) {
+            double ang = yaw + (Math.PI * 0.5D * c);
+            double vx = cx + Math.cos(ang) * rad, vz = cz + Math.sin(ang) * rad;
+            double tx = -Math.sin(ang) * 0.20D, tz = Math.cos(ang) * 0.20D;
             GL11.glBegin(GL11.GL_LINE_STRIP);
-            for (int i = 0; i <= steps; i++) {
-                double frac = (double) i / (double) steps;
-                double ang = frac * Math.PI * 2.0D * turns + spin + strandOffset;
-                double py = minY + frac * height;
-                double taper = 0.85D + 0.15D * Math.sin(frac * Math.PI);
-                double px = cx + Math.cos(ang) * radius * taper;
-                double pz = cz + Math.sin(ang) * radius * taper;
-
-                float edgeAlpha = (float) Math.sin(frac * Math.PI);
-                float a = Math.max(0.25F, edgeAlpha) * 0.95F * fade;
-                setGlColor(resolveColor(baseRgb, chroma, frac + strand * 0.5D, timeSec), a);
-                GL11.glVertex3d(px, py, pz);
-            }
+            GL11.glVertex3d(vx + tx, yBot, vz + tz); GL11.glVertex3d(vx, yBot, vz); GL11.glVertex3d(vx, yBot + arm, vz);
             GL11.glEnd();
-        }
-    }
-
-    private static void drawLockOnBrackets(
-            double cx, double minY, double cz, double height, double radius,
-            double timeSec, int baseRgb, boolean chroma, float fade
-    ) {
-        double spin = timeSec * 1.6D;
-        double pulse = 1.0D + 0.08D * Math.sin(timeSec * 4.2D);
-        double r = radius * pulse;
-        double arcSpan = Math.PI * 0.24D;
-        double legH = Math.min(height * 0.22D, 0.34D);
-        int arcSteps = 8;
-
-        for (int corner = 0; corner < 4; corner++) {
-            double baseAng = spin + corner * (Math.PI * 0.5D);
-            setGlColor(resolveColor(baseRgb, chroma, corner * 0.25D, timeSec), 0.95F * fade);
-
             GL11.glBegin(GL11.GL_LINE_STRIP);
-            for (int s = 0; s <= arcSteps; s++) {
-                double a = baseAng - arcSpan * 0.5D + (arcSpan * s / arcSteps);
-                GL11.glVertex3d(cx + Math.cos(a) * r, minY + height, cz + Math.sin(a) * r);
-            }
-            GL11.glEnd();
-
-            GL11.glBegin(GL11.GL_LINE_STRIP);
-            for (int s = 0; s <= arcSteps; s++) {
-                double a = baseAng - arcSpan * 0.5D + (arcSpan * s / arcSteps);
-                GL11.glVertex3d(cx + Math.cos(a) * r, minY + 0.02D, cz + Math.sin(a) * r);
-            }
-            GL11.glEnd();
-
-            double vx = cx + Math.cos(baseAng) * r;
-            double vz = cz + Math.sin(baseAng) * r;
-            GL11.glBegin(GL11.GL_LINES);
-            GL11.glVertex3d(vx, minY + height, vz);
-            GL11.glVertex3d(vx, minY + height - legH, vz);
-            GL11.glVertex3d(vx, minY + 0.02D, vz);
-            GL11.glVertex3d(vx, minY + 0.02D + legH, vz);
+            GL11.glVertex3d(vx + tx, yTop, vz + tz); GL11.glVertex3d(vx, yTop, vz); GL11.glVertex3d(vx, yTop - arm, vz);
             GL11.glEnd();
         }
     }
 
-    private static void drawVortexRings(
-            double cx, double minY, double cz, double height, double radius,
-            double timeSec, int baseRgb, boolean chroma, float fade
-    ) {
-        int ringCount = 3;
-        int segments = 32;
-        for (int k = 0; k < ringCount; k++) {
-            double cycle = (timeSec * 0.75D + (double) k / ringCount);
-            cycle = cycle - Math.floor(cycle);
-            double py = minY + cycle * height;
-            double ringR = radius * (0.78D + 0.28D * Math.sin(cycle * Math.PI));
-            float a = (float) Math.sin(cycle * Math.PI) * 0.92F * fade;
-            if (a < 0.05F) continue;
-
-            GL11.glBegin(GL11.GL_LINE_LOOP);
-            for (int i = 0; i < segments; i++) {
-                double frac = (double) i / (double) segments;
-                double ang = frac * Math.PI * 2.0D + timeSec * (k % 2 == 0 ? 2.0D : -2.0D);
-                setGlColor(resolveColor(baseRgb, chroma, frac + cycle, timeSec), a);
-                GL11.glVertex3d(cx + Math.cos(ang) * ringR, py, cz + Math.sin(ang) * ringR);
-            }
-            GL11.glEnd();
-        }
+    private static void drawRadarSweep(double cx, double y, double cz, double rad, double angle,
+                                       int staticRgb, boolean chroma, float alpha) {
+        drawRing(cx, y, cz, rad, 32, staticRgb, chroma, 0.0F, alpha * 0.55F);
+        int rgb = resolveColor(staticRgb, chroma, 0.15F);
+        GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+        GL11.glBegin(GL11.GL_LINES);
+        GL11.glVertex3d(cx, y, cz);
+        GL11.glVertex3d(cx + Math.cos(angle) * rad, y, cz + Math.sin(angle) * rad);
+        GL11.glEnd();
     }
 
-    private static int resolveColor(int baseRgb, boolean chroma, double offset, double timeSec) {
-        if (!chroma) {
-            return baseRgb;
-        }
-        double h = (timeSec * 0.22D) - offset;
-        h = h - Math.floor(h);
-        return Color.HSBtoRGB((float) h, 0.80F, 1.0F) & 0xFFFFFF;
+    private static void drawMiniCube(double x, double y, double z, double h, int staticRgb, boolean chroma, float shift, float alpha) {
+        int rgb = resolveColor(staticRgb, chroma, shift);
+        GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+        double x0 = x - h, y0 = y - h, z0 = z - h, x1 = x + h, y1 = y + h, z1 = z + h;
+        GL11.glBegin(GL11.GL_LINES);
+        GL11.glVertex3d(x0, y0, z0); GL11.glVertex3d(x1, y0, z0);
+        GL11.glVertex3d(x1, y0, z0); GL11.glVertex3d(x1, y0, z1);
+        GL11.glVertex3d(x1, y0, z1); GL11.glVertex3d(x0, y0, z1);
+        GL11.glVertex3d(x0, y0, z1); GL11.glVertex3d(x0, y0, z0);
+        GL11.glVertex3d(x0, y1, z0); GL11.glVertex3d(x1, y1, z0);
+        GL11.glVertex3d(x1, y1, z0); GL11.glVertex3d(x1, y1, z1);
+        GL11.glVertex3d(x1, y1, z1); GL11.glVertex3d(x0, y1, z1);
+        GL11.glVertex3d(x0, y1, z1); GL11.glVertex3d(x0, y1, z0);
+        GL11.glVertex3d(x0, y0, z0); GL11.glVertex3d(x0, y1, z0);
+        GL11.glVertex3d(x1, y0, z0); GL11.glVertex3d(x1, y1, z0);
+        GL11.glVertex3d(x1, y0, z1); GL11.glVertex3d(x1, y1, z1);
+        GL11.glVertex3d(x0, y0, z1); GL11.glVertex3d(x0, y1, z1);
+        GL11.glEnd();
     }
 
-    private static void setGlColor(int rgb, float alpha) {
-        float r = ((rgb >> 16) & 0xFF) / 255.0F;
-        float g = ((rgb >> 8) & 0xFF) / 255.0F;
-        float b = (rgb & 0xFF) / 255.0F;
-        GL11.glColor4f(r, g, b, alpha);
+    private static void drawCrystalCage(double cx, double cy, double cz, double rad, double halfH,
+                                         double rot, int staticRgb, boolean chroma, float alpha) {
+        double[] vx = new double[4], vz = new double[4];
+        for (int i = 0; i < 4; i++) {
+            double a = rot + (Math.PI * 0.5D * i);
+            vx[i] = cx + Math.cos(a) * rad;
+            vz[i] = cz + Math.sin(a) * rad;
+        }
+        double topY = cy + halfH, botY = cy - halfH;
+        GL11.glBegin(GL11.GL_LINES);
+        for (int i = 0; i < 4; i++) {
+            int nx = (i + 1) % 4;
+            int rgb = resolveColor(staticRgb, chroma, i * 0.25F);
+            GL11.glColor4f(((rgb >> 16) & 0xFF) / 255.0F, ((rgb >> 8) & 0xFF) / 255.0F, (rgb & 0xFF) / 255.0F, alpha);
+            GL11.glVertex3d(vx[i], cy, vz[i]); GL11.glVertex3d(vx[nx], cy, vz[nx]);
+            GL11.glVertex3d(vx[i], cy, vz[i]); GL11.glVertex3d(cx, topY, cz);
+            GL11.glVertex3d(vx[i], cy, vz[i]); GL11.glVertex3d(cx, botY, cz);
+        }
+        GL11.glEnd();
     }
 
-	private static void pruneStaleEntries(long now) {
-        Iterator it = entityLastSeenMs.keySet().iterator();
-        while (it.hasNext()) {
-            Object key = it.next();
-            Long lastVal = entityLastSeenMs.get(key);
-            if (lastVal != null && now - lastVal.longValue() > 2000L) {
-                entityFirstSeenMs.remove(key);
-                it.remove();
-            }
-        }
+    private static int resolveColor(int staticRgb, boolean chroma, float offset) {
+        if (!chroma) return staticRgb;
+        float base = (System.currentTimeMillis() % 3600L) / 3600.0F;
+        float hue = (base + offset) - (float) Math.floor(base + offset);
+        return Color.HSBtoRGB(hue, 0.78F, 1.0F) & 0xFFFFFF;
     }
 }
