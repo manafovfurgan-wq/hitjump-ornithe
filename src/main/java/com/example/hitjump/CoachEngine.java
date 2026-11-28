@@ -15,6 +15,7 @@ import java.util.Set;
 
 public class CoachEngine {
     private static final CoachMatchState STATE = new CoachMatchState();
+	private static boolean lastChatWasVictory = false;
 
     // Chat dedup state (reads BedwarsAdvisor.getRecentFormattedChat() cleanly without touching mixins)
     private static String lastSeenTopChat = null;
@@ -84,6 +85,7 @@ public class CoachEngine {
 
         // 2. Run 5-stream client sensors
         CoachSensors.tick(client, STATE);
+		CoachAnalytics.tick(client, STATE, c);
 
         // 3. Advance generator baseline timers if no hologram resynced them yet
         advanceGeneratorClocks(now);
@@ -98,6 +100,10 @@ public class CoachEngine {
         // 6. Build live HUD outputs & Focus Arrows every 4 ticks (5x/sec, zero stutter)
         if (engineTick % 4 == 0) {
             evaluateAndBuildHud(client, c, now);
+			String autopsy = CoachAnalytics.getActiveDeathAutopsy(now);
+        if (!autopsy.isEmpty() && STATE.hudMicroLines.size() < 2) {
+            STATE.hudMicroLines.add(0, autopsy);
+        }
         }
     }
 
@@ -128,6 +134,16 @@ public class CoachEngine {
 
         for (int i = fresh.size() - 1; i >= 0; i--) {
             CoachSensors.onChatMessage(fresh.get(i), STATE);
+			String low = CoachSensors.stripFormatting(line).toLowerCase();
+        if (low.contains("victory!")) {
+            lastChatWasVictory = true;
+            CoachAnalytics.finalizeMatch(true, HitJumpConfig.getInstance());
+        } else if (low.contains("game over!") || low.contains("you have been eliminated")) {
+            if (!lastChatWasVictory) {
+                CoachAnalytics.finalizeMatch(false, HitJumpConfig.getInstance());
+            }
+            lastChatWasVictory = false;
+        }
         }
     }
 
