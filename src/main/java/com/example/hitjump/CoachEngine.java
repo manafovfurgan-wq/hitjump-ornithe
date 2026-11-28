@@ -32,8 +32,6 @@ public class CoachEngine {
     private static String lockedActionId = "";
     private static double lockedActionScore = 0.0D;
     private static long lockedActionMs = 0L;
-    private static String lastMacroLine = "";
-    private static String lastOrLine = "";
 
     private static class ActionCandidate {
         final String id;
@@ -78,7 +76,7 @@ public class CoachEngine {
         engineTick++;
         long now = System.currentTimeMillis();
 
-        // 1. Poll incoming chat from BedwarsAdvisor & acoustic events from local SoundManager
+        // 1. Poll incoming chat & acoustic events
         pollNewChatLines();
         if (engineTick % 2 == 0) {
             pollAcousticRadar(client);
@@ -99,7 +97,7 @@ public class CoachEngine {
 
         // 6. Build live HUD outputs & Focus Arrows every 4 ticks (5x/sec, zero stutter)
         if (engineTick % 4 == 0) {
-            evaluateAndBuildHud(c, now);
+            evaluateAndBuildHud(client, c, now);
         }
     }
 
@@ -128,7 +126,6 @@ public class CoachEngine {
         lastSeenTopChat = top;
         lastSeenChatCount = recent.size();
 
-        // Process oldest fresh line first
         for (int i = fresh.size() - 1; i >= 0; i--) {
             CoachSensors.onChatMessage(fresh.get(i), STATE);
         }
@@ -254,7 +251,6 @@ public class CoachEngine {
     }
 
     private static void updatePhaseAndMomentum(long now) {
-        // 30s rolling momentum counters
         for (int i = STATE.recentBedBreakTimes.size() - 1; i >= 0; i--) {
             if (now - STATE.recentBedBreakTimes.get(i).longValue() > 30000L) STATE.recentBedBreakTimes.remove(i);
         }
@@ -272,7 +268,6 @@ public class CoachEngine {
             STATE.momentumState = "Quiet";
         }
 
-        // Board-state driven Phase Classifier (not clock-only)
         long elapsedSec = Math.max(0L, (now - STATE.matchStartMs) / 1000L);
         int queue = STATE.getEffectiveQueue(HitJumpConfig.getInstance());
         String evLow = STATE.nextEventName.toLowerCase();
@@ -322,13 +317,12 @@ public class CoachEngine {
 
     // ---------- Unified Decision Scorer & HUD Builder ----------
 
-    private static void evaluateAndBuildHud(HitJumpConfig c, long now) {
+    private static void evaluateAndBuildHud(Minecraft client, HitJumpConfig c, long now) {
         STATE.hudMicroLines.clear();
         STATE.hudMacroLines.clear();
         STATE.hudExplainLines.clear();
         STATE.hudNeglectLine = "";
 
-        // Silent Shadow mode suppresses in-match HUD completely
         if (c.coachMasteryMode == 2 && !c.bedwarsTipsDemo) {
             STATE.hudTimerStrip = "";
             FocusArrowsRenderer.clearAll();
@@ -340,7 +334,7 @@ public class CoachEngine {
             return;
         }
 
-        // 1. Timer Strip (hidden in Challenger mode to prevent timer dependency)
+        // 1. Timer Strip
         if (c.coachMasteryMode == 0) {
             int diaSec = Math.max(0, (int) Math.ceil((STATE.nextDiamondDropMs - now) / 1000.0D));
             int emSec = Math.max(0, (int) Math.ceil((STATE.nextEmeraldDropMs - now) / 1000.0D));
@@ -354,15 +348,19 @@ public class CoachEngine {
             STATE.hudTimerStrip = "\u00A77[" + STATE.phaseTag() + " | " + STATE.momentumState + "]";
         }
 
-        // 2. Micro / Combat Alerts (always active, highest priority first)
-        int topMicroPrio = buildMicroAlerts(c, now);
+        // 2. Run Combat IQ & Chess-Style Phase Economy Evaluators
+        CoachCombatAdvisor.CombatReport combat = CoachCombatAdvisor.evaluate(client, STATE, c);
+        CoachPhaseEconomy.EconomyAdvice econ = CoachPhaseEconomy.evaluate(STATE, c);
 
-        // 3. Quick Neglect Guard alerts (full 9-slot system arrives in Wave 4)
-        int neglectPrio = buildNeglectPreview(c);
+        // 3. Micro / Combat Alerts (Opportunities + Combat IQ)
+        int topMicroPrio = buildMicroAlerts(c, now, combat);
 
-        // 4. Unified Strategic Decision Engine -> Macro / OR / Explain boxes
+        // 4. Quick Neglect Guard alerts (full 9-slot system arrives in Wave 4)
+        int neglectPrio = buildNeglectPreview(c, econ);
+
+        // 5. Unified Strategic Decision Engine -> Macro / OR / Explain boxes
         boolean suppressMacro = c.coachCombatQuiet && STATE.inCombat;
-        List<ActionCandidate> candidates = scoreStrategicActions(c, now);
+        List<ActionCandidate> candidates = scoreStrategicActions(c, now, combat, econ);
         if (!candidates.isEmpty()) {
             Collections.sort(candidates, new Comparator<ActionCandidate>() {
                 @Override
@@ -376,9 +374,9 @@ public class CoachEngine {
             ActionCandidate alt2 = (c.coachOrLevel >= 2 && candidates.size() >= 3) ? candidates.get(2) : null;
 
             if (!suppressMacro) {
-                formatMacroOutput(c, primary, alt);
+                formatMacroOutput(c, primary, alt, econ);
             }
-            buildExplainCard(primary, alt, alt2);
+            buildExplainCard(primary, alt, alt2, combat, econ);
 
             if (!suppressMacro && primary.priority >= FocusArrowsRenderer.PRIO_NORMAL) {
                 FocusArrowsRenderer.pushTarget("macro", HudSuiteRenderer.W_COACH_MACRO,
@@ -390,7 +388,6 @@ public class CoachEngine {
             FocusArrowsRenderer.resolveTarget("macro");
         }
 
-        // Sync Focus Arrows for Micro & Neglect
         if (!STATE.hudMicroLines.isEmpty() && topMicroPrio >= FocusArrowsRenderer.PRIO_HIGH) {
             FocusArrowsRenderer.pushTarget("micro", HudSuiteRenderer.W_COACH_MICRO,
                     topMicroPrio, STATE.hudMicroLines.size(), "COMBAT", 4000L);
@@ -406,10 +403,10 @@ public class CoachEngine {
         }
     }
 
-    private static int buildMicroAlerts(HitJumpConfig c, long now) {
+    private static int buildMicroAlerts(HitJumpConfig c, long now, CoachCombatAdvisor.CombatReport combat) {
         int maxPrio = -1;
 
-        // A. Urgent/High Opportunity Windows (Trap, Kill DC, Reconnect Ambush, Acoustic Pearl/TNT/Pot/FB, Respawn)
+        // A. Urgent/High Opportunity Windows (Trap, Kill DC, Reconnect Ambush, Acoustic, Respawn)
         List<CoachMatchState.OpportunityWindow> microOps = new ArrayList<CoachMatchState.OpportunityWindow>();
         for (int i = 0; i < STATE.opportunities.size(); i++) {
             CoachMatchState.OpportunityWindow w = STATE.opportunities.get(i);
@@ -450,51 +447,17 @@ public class CoachEngine {
             }
         }
 
-        // B. Golden Apple Combat & Gear-Gap Advisor (HP / Prot / Sharpness / Feather Falling)
-        if (STATE.hudMicroLines.size() < 2 && STATE.gappleCount > 0 && STATE.selfAbsorption <= 0.1F) {
-            String invTag = STATE.gappleInHotbar ? "" : " \u00A7e(in inv!)";
-            if (STATE.selfHp > 0.1F && STATE.selfHp <= 12.0F && (STATE.inCombat || STATE.visibleEnemiesWithin16m > 0)) {
-                STATE.hudMicroLines.add("\u00A7c\u00A7l! Low HP (" + String.format("%.1f", STATE.selfHp / 2.0F) + "\u2764) -> Eat GApple!" + invTag);
-                maxPrio = Math.max(maxPrio, FocusArrowsRenderer.PRIO_URGENT);
-            } else if (!c.coachStrictSafeMode && STATE.nearestEnemy != null && STATE.nearestEnemy.visibleNow && STATE.nearestEnemy.lastDist <= 16.0D) {
-                CoachMatchState.EnemyProfile en = STATE.nearestEnemy;
-                StringBuilder reasons = new StringBuilder();
-                if (en.lastHp >= STATE.selfHp + 3.0F) reasons.append("HP");
-                if (en.totalProt > STATE.selfTotalProt || en.armorTier > STATE.selfArmorTier) {
-                    if (reasons.length() > 0) reasons.append("+");
-                    reasons.append("Prot");
-                }
-                if (en.sharpLevel > STATE.selfSharpLevel || en.swordTier > STATE.selfSwordTier) {
-                    if (reasons.length() > 0) reasons.append("+");
-                    reasons.append("Sharp");
-                }
-                if (en.hasFeatherFalling && !STATE.selfHasFeatherFalling) {
-                    if (reasons.length() > 0) reasons.append("+");
-                    reasons.append("FF");
-                }
-                if (reasons.length() > 0) {
-                    String who = en.team.isEmpty() ? "Enemy" : en.team;
-                    STATE.hudMicroLines.add("\u00A7e\u00A7lPre-Gap! \u00A7f" + who + " beats you (" + reasons.toString() + ")" + invTag);
-                    maxPrio = Math.max(maxPrio, FocusArrowsRenderer.PRIO_HIGH);
-                }
+        // B. Combat IQ Alerts (GApple Pre-Gap, Void Risk, 1v2 Disengage, Isolated 1v1, Utility)
+        if (combat != null) {
+            for (int i = 0; i < combat.alerts.size() && STATE.hudMicroLines.size() < 2; i++) {
+                STATE.hudMicroLines.add(combat.alerts.get(i));
+            }
+            if (combat.maxPriority > maxPrio) {
+                maxPrio = combat.maxPriority;
             }
         }
 
-        // C. Visible Threat Utility / Outnumbered / Teammate Dead warnings
-        if (STATE.hudMicroLines.size() < 2 && !c.coachStrictSafeMode && STATE.nearestEnemy != null && STATE.nearestEnemy.visibleNow) {
-            CoachMatchState.EnemyProfile en = STATE.nearestEnemy;
-            if (STATE.visibleEnemiesWithin16m >= 2 && STATE.selfHp <= 15.0F) {
-                STATE.hudMicroLines.add("\u00A7c\u00A7l! 1v" + STATE.visibleEnemiesWithin16m + " + Low HP -> Disengage!");
-                maxPrio = Math.max(maxPrio, FocusArrowsRenderer.PRIO_URGENT);
-            } else if (en.holdingFireball && en.lastDist <= 28.0D) {
-                STATE.hudMicroLines.add("\u00A76! " + (en.team.isEmpty() ? "Enemy" : en.team) + " holding FIREBALL (" + Math.round(en.lastDist) + "m)");
-                maxPrio = Math.max(maxPrio, FocusArrowsRenderer.PRIO_HIGH);
-            } else if (en.holdingBow && en.lastDist <= 34.0D) {
-                STATE.hudMicroLines.add("\u00A76! " + (en.team.isEmpty() ? "Enemy" : en.team) + " holding BOW -> Don't bridge flat!");
-                maxPrio = Math.max(maxPrio, FocusArrowsRenderer.PRIO_NORMAL);
-            }
-        }
-
+        // C. Teammate Dead Stall Alert
         if (STATE.hudMicroLines.size() < 2 && STATE.teammateRespawnUntilMs > now && STATE.visibleEnemiesWithin16m >= 2) {
             double rem = (STATE.teammateRespawnUntilMs - now) / 1000.0D;
             STATE.hudMicroLines.add("\u00A7eTeammate dead (" + String.format("%.1fs", rem) + "s) -> Stall, don't 1v2!");
@@ -504,10 +467,14 @@ public class CoachEngine {
         return maxPrio;
     }
 
-    private static int buildNeglectPreview(HitJumpConfig c) {
+    private static int buildNeglectPreview(HitJumpConfig c, CoachPhaseEconomy.EconomyAdvice econ) {
         if (STATE.totalBlocks < 12 && STATE.hasHomePos && STATE.distToHome > 18.0D) {
             STATE.hudNeglectLine = "\u00A7c\u00A7l[NEGLECT] \u00A7fLow blocks (" + STATE.totalBlocks + ") -> Restock before pushing!";
             return FocusArrowsRenderer.PRIO_URGENT;
+        }
+        if (econ != null && !econ.phaseBlunder.isEmpty()) {
+            STATE.hudNeglectLine = "\u00A76\u00A7l[PHASE] \u00A7f" + econ.phaseBlunder;
+            return FocusArrowsRenderer.PRIO_HIGH;
         }
         if (STATE.enemyBedsAliveCount == 0 && STATE.pickOrAxeInHotbar) {
             STATE.hudNeglectLine = "\u00A76\u00A7l[NEGLECT] \u00A7f0 beds left -> Stash Pick/Axe to free hotbar";
@@ -526,12 +493,16 @@ public class CoachEngine {
 
     // ---------- Unified Strategic Action Scorer ----------
 
-    private static List<ActionCandidate> scoreStrategicActions(HitJumpConfig c, long now) {
+    private static List<ActionCandidate> scoreStrategicActions(
+            HitJumpConfig c, long now,
+            CoachCombatAdvisor.CombatReport combat,
+            CoachPhaseEconomy.EconomyAdvice econ
+    ) {
         List<ActionCandidate> list = new ArrayList<ActionCandidate>();
         double wO = 0.25D, wS = 0.20D, wR = 0.20D, wI = 0.20D, wC = 0.15D;
-        if (c.coachPlaystyle == 0) { // Passive
+        if (c.coachPlaystyle == 0) {
             wS = 0.30D; wR = 0.24D; wO = 0.18D; wI = 0.16D; wC = 0.22D;
-        } else if (c.coachPlaystyle == 2) { // Aggressive
+        } else if (c.coachPlaystyle == 2) {
             wO = 0.33D; wI = 0.26D; wS = 0.14D; wR = 0.16D; wC = 0.11D;
         }
 
@@ -549,11 +520,12 @@ public class CoachEngine {
                     "Opening tempo sets map control", "CONFIRMED", sc, FocusArrowsRenderer.PRIO_NORMAL, HudSuiteRenderer.W_COACH_MACRO));
         }
 
-        // 2. Rush Target Team (exploiting DC / Defender Down / High Threat)
+        // 2. Rush Target Team (exploiting DC / Defender Down / High Threat / Isolated 1v1)
         CoachMatchState.TeamInfo bestRush = selectBestRushTarget(now, queue);
         if (bestRush != null && STATE.totalBlocks >= 12) {
             boolean hasDcOrDown = hasActiveTeamWindow(bestRush.name, "KILL_DC", "DEFENDER_DOWN", "TEAM_DC");
             double opp = hasDcOrDown ? 95.0D : (55.0D + bestRush.threatScore * 0.35D);
+            if (combat != null && combat.isolatedTarget) opp += 8.0D;
             double saf = (STATE.selfHp >= 15.0F ? 70.0D : 35.0D) - (STATE.diamonds >= 4 ? 25.0D : 0.0D);
             double imp = bestRush.bedAlive ? (65.0D + bestRush.threatScore * 0.3D) : 60.0D;
             double cost = (STATE.survivalModifier ? 45.0D : 25.0D) + (STATE.visibleEnemiesWithin16m >= 2 ? 35.0D : 0.0D);
@@ -610,18 +582,13 @@ public class CoachEngine {
                     crossFight ? "INFERRED" : "OBSERVED", sc, FocusArrowsRenderer.PRIO_NORMAL, HudSuiteRenderer.W_COACH_MACRO));
         }
 
-        // 6. Bank & Spend (4-Currency + E-Chest Net Worth)
-        int totDia = STATE.totalDiamonds();
-        int totEm = STATE.totalEmeralds();
-        int sharpCost = (queue == CoachMatchState.QUEUE_1S_2S) ? 4 : 8;
-        int trapCost = (STATE.activeTrapCount == 0) ? 1 : (STATE.activeTrapCount == 1 ? 2 : 4);
-        boolean heavyLoot = (STATE.diamonds >= 4 || STATE.emeralds >= 2 || STATE.gold >= 14);
-        if (heavyLoot || (totDia >= sharpCost && !STATE.teamHasSharpness) || (totDia >= trapCost && STATE.activeTrapCount == 0 && STATE.ownBedAlive)) {
-            String buy = recommendBestSpend(queue);
-            double sc = scoreFormula(wO, wS, wR, wI, wC, 62, 90, 96, heavyLoot ? 84 : 72, 14);
-            list.add(new ActionCandidate("bank_spend", "SHOP / BANK", buy,
-                    heavyLoot ? "Protect carried loot — don't throw" : "Net worth ready (Bag + E-Chest)",
-                    "CONFIRMED", sc, heavyLoot ? FocusArrowsRenderer.PRIO_HIGH : FocusArrowsRenderer.PRIO_NORMAL, HudSuiteRenderer.W_COACH_MACRO));
+        // 6. Phase Economy (BUY NOW / SAVE FOR / BANK)
+        if (econ != null && econ.hasRecommendation) {
+            String dir = !econ.buyNow.isEmpty() ? econ.buyNow : econ.phaseBlunder;
+            double sc = scoreFormula(wO, wS, wR, wI, wC, econ.urgentSpend ? 76 : 60, 90, 96, econ.urgentSpend ? 88 : 72, 12);
+            list.add(new ActionCandidate("phase_shop", "PHASE SHOP", dir,
+                    econ.urgentSpend ? "Convert/protect loot now (" + STATE.phaseTag() + ")" : "Phase-optimal buy",
+                    "CONFIRMED", sc, econ.urgentSpend ? FocusArrowsRenderer.PRIO_HIGH : FocusArrowsRenderer.PRIO_NORMAL, HudSuiteRenderer.W_COACH_MACRO));
         }
 
         // 7. Safe Fallback Base (Eliminated Team Island)
@@ -635,48 +602,6 @@ public class CoachEngine {
         }
 
         return list;
-    }
-
-    private static String recommendBestSpend(int queue) {
-        int totDia = STATE.totalDiamonds();
-        int totEm = STATE.totalEmeralds();
-        int sharpCost = (queue == CoachMatchState.QUEUE_1S_2S) ? 4 : 8;
-        int protCost = nextProtCost(queue, STATE.teamProtLevel);
-        int trapCost = (STATE.activeTrapCount == 0) ? 1 : (STATE.activeTrapCount == 1 ? 2 : 4);
-
-        if (totEm >= 4 && STATE.pearlCount == 0 && (STATE.survivalModifier || STATE.matchPhase == CoachMatchState.PHASE_ENDGAME)) {
-            return "Spend 4 Em -> Buy Ender Pearl" + (STATE.ecEmeralds > 0 ? " (check E-Chest)" : "");
-        }
-        if (totEm >= 6 && STATE.selfArmorTier < 3) {
-            return "Spend 6 Em -> Buy Diamond Armor";
-        }
-        if (totEm >= 4 && STATE.ownBedAlive && STATE.matchPhase == CoachMatchState.PHASE_MIDGAME) {
-            return "Spend 4 Em -> Pearl/Pots OR Obby";
-        }
-        if (STATE.ownBedAlive && STATE.activeTrapCount == 0 && totDia >= trapCost) {
-            return "Spend 1 Dia -> Buy Miner Fatigue Trap ASAP";
-        }
-        if (!STATE.teamHasSharpness && totDia >= sharpCost) {
-            return "Spend " + sharpCost + " Dia -> Buy Sharpness";
-        }
-        if (protCost > 0 && totDia >= protCost) {
-            return "Spend " + protCost + " Dia -> Buy Prot " + tierRoman(STATE.teamProtLevel + 1);
-        }
-        if (STATE.gold >= 12 && STATE.selfArmorTier < 2) {
-            return "Spend 12g -> Buy Iron Armor";
-        }
-        if (STATE.gold >= 3 && STATE.gappleCount == 0) {
-            return "Spend 3g -> Grab Golden Apple";
-        }
-        return "Bank loot at Base (" + STATE.diamonds + "d " + STATE.emeralds + "e " + STATE.gold + "g)";
-    }
-
-    private static int nextProtCost(int queue, int curLvl) {
-        if (curLvl >= 4) return -1;
-        if (queue == CoachMatchState.QUEUE_1S_2S) {
-            return (curLvl == 0) ? 2 : (curLvl == 1 ? 4 : (curLvl == 2 ? 8 : 16));
-        }
-        return (curLvl == 0) ? 5 : (curLvl == 1 ? 10 : (curLvl == 2 ? 20 : 30));
     }
 
     private static ActionCandidate applyHysteresis(List<ActionCandidate> sorted, long now) {
@@ -704,7 +629,8 @@ public class CoachEngine {
         return top;
     }
 
-    private static void formatMacroOutput(HitJumpConfig c, ActionCandidate primary, ActionCandidate alt) {
+    private static void formatMacroOutput(HitJumpConfig c, ActionCandidate primary, ActionCandidate alt,
+                                          CoachPhaseEconomy.EconomyAdvice econ) {
         String voicePrefix = "";
         if (c.coachCommentaryLevel >= 3) {
             if (c.coachPersonality == 1 && c.coachPlaystyle == 1) voicePrefix = "\u00A77[Clean] ";
@@ -716,18 +642,15 @@ public class CoachEngine {
         if (c.coachCommentaryLevel >= 4 && !primary.why.isEmpty()) {
             mainLine += " \u00A77(" + primary.why + ")";
         }
-        lastMacroLine = mainLine;
         STATE.hudMacroLines.add(mainLine);
 
         if (alt != null && c.coachOrLevel >= 1 && c.coachCommentaryLevel >= 2) {
-            String orText = "\u00A77OR: \u00A7e" + alt.directive;
-            lastOrLine = orText;
-            STATE.hudMacroLines.add(orText);
-        } else {
-            lastOrLine = "";
+            STATE.hudMacroLines.add("\u00A77OR: \u00A7e" + alt.directive);
         }
 
-        if (c.coachCommentaryLevel >= 3 && !STATE.topThreatTeam.isEmpty()) {
+        if (c.coachCommentaryLevel >= 3 && econ != null && !econ.saveFor.isEmpty() && STATE.hudMacroLines.size() < 3) {
+            STATE.hudMacroLines.add("\u00A7a" + econ.saveFor);
+        } else if (c.coachCommentaryLevel >= 3 && !STATE.topThreatTeam.isEmpty() && STATE.hudMacroLines.size() < 3) {
             CoachMatchState.TeamInfo tt = STATE.getTeam(STATE.topThreatTeam);
             if (tt != null && tt.threatScore >= 40) {
                 STATE.hudMacroLines.add("\u00A77Top Threat: " + tt.formattedName() + " \u00A77(" + tt.threatScore + "/100)");
@@ -735,7 +658,9 @@ public class CoachEngine {
         }
     }
 
-    private static void buildExplainCard(ActionCandidate primary, ActionCandidate alt, ActionCandidate alt2) {
+    private static void buildExplainCard(ActionCandidate primary, ActionCandidate alt, ActionCandidate alt2,
+                                         CoachCombatAdvisor.CombatReport combat,
+                                         CoachPhaseEconomy.EconomyAdvice econ) {
         STATE.hudExplainLines.add("\u00A7d\u00A7l[WHY & OR TRADE-OFFS] \u00A77(" + primary.confidence + ")");
         STATE.hudExplainLines.add("\u00A7aBest: \u00A7f" + primary.directive);
         STATE.hudExplainLines.add("\u00A77Why: " + primary.why);
@@ -745,12 +670,18 @@ public class CoachEngine {
         if (alt2 != null) {
             STATE.hudExplainLines.add("\u00A7bOR 2: \u00A7f" + alt2.directive);
         }
+        if (combat != null) {
+            STATE.hudExplainLines.add("\u00A77Combat: \u00A7f" + combat.readinessSummary
+                    + (combat.highVoidRisk ? " \u00A7c[Void Risk]" : ""));
+        }
+        if (econ != null && !econ.skipWarning.isEmpty()) {
+            STATE.hudExplainLines.add("\u00A7c" + econ.skipWarning);
+        }
     }
 
     // ---------- Helpers ----------
 
     private static CoachMatchState.TeamInfo selectBestRushTarget(long now, int queue) {
-        // Check active DC / Defender Down window first
         for (int i = 0; i < STATE.opportunities.size(); i++) {
             CoachMatchState.OpportunityWindow w = STATE.opportunities.get(i);
             if (("KILL_DC".equals(w.type) || "DEFENDER_DOWN".equals(w.type) || "TEAM_DC".equals(w.type))
