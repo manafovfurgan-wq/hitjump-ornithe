@@ -356,7 +356,14 @@ public class CoachEngine {
         int topMicroPrio = buildMicroAlerts(c, now, combat);
 
         // 4. Quick Neglect Guard alerts (full 9-slot system arrives in Wave 4)
-        int neglectPrio = buildNeglectPreview(c, econ);
+        CoachNeglectGuard.NeglectReport neglect = CoachNeglectGuard.evaluate(client, STATE, c);
+        int neglectPrio = -1;
+        if (!neglect.urgentLine.isEmpty()) {
+            STATE.hudNeglectLine = neglect.urgentLine;
+            neglectPrio = neglect.priority;
+        } else {
+            neglectPrio = buildNeglectPreview(c, econ);
+        }
 
         // 5. Unified Strategic Decision Engine -> Macro / OR / Explain boxes
         boolean suppressMacro = c.coachCombatQuiet && STATE.inCombat;
@@ -376,7 +383,7 @@ public class CoachEngine {
             if (!suppressMacro) {
                 formatMacroOutput(c, primary, alt, econ);
             }
-            buildExplainCard(primary, alt, alt2, combat, econ);
+            buildExplainCard(primary, alt, alt2, combat, econ, neglect);
 
             if (!suppressMacro && primary.priority >= FocusArrowsRenderer.PRIO_NORMAL) {
                 FocusArrowsRenderer.pushTarget("macro", HudSuiteRenderer.W_COACH_MACRO,
@@ -660,7 +667,8 @@ public class CoachEngine {
 
     private static void buildExplainCard(ActionCandidate primary, ActionCandidate alt, ActionCandidate alt2,
                                          CoachCombatAdvisor.CombatReport combat,
-                                         CoachPhaseEconomy.EconomyAdvice econ) {
+                                         CoachPhaseEconomy.EconomyAdvice econ,
+                                         CoachNeglectGuard.NeglectReport neglect) {
         STATE.hudExplainLines.add("\u00A7d\u00A7l[WHY & OR TRADE-OFFS] \u00A77(" + primary.confidence + ")");
         STATE.hudExplainLines.add("\u00A7aBest: \u00A7f" + primary.directive);
         STATE.hudExplainLines.add("\u00A77Why: " + primary.why);
@@ -677,8 +685,10 @@ public class CoachEngine {
         if (econ != null && !econ.skipWarning.isEmpty()) {
             STATE.hudExplainLines.add("\u00A7c" + econ.skipWarning);
         }
+        if (neglect != null && !neglect.details.isEmpty()) {
+            STATE.hudExplainLines.add("\u00A76Neglect: \u00A7f" + neglect.details.get(0));
+        }
     }
-
     // ---------- Helpers ----------
 
     private static CoachMatchState.TeamInfo selectBestRushTarget(long now, int queue) {
