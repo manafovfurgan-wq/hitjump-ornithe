@@ -37,16 +37,13 @@ public class HudEditorScreen extends Screen {
         boolean leftClick = leftDown && !this.wasLeftDown;
         boolean rightClick = rightDown && !this.wasRightDown;
 
-        // Subtle dark overlay + center guide crosshairs
         fillRect(0, 0, this.width, this.height, 0.03F, 0.04F, 0.06F, 0.38F);
         fillRect(this.width / 2.0F, 0, this.width / 2.0F + 1, this.height, 1.0F, 1.0F, 1.0F, 0.12F);
         fillRect(0, this.height / 2.0F, this.width, this.height / 2.0F + 1, 1.0F, 1.0F, 1.0F, 0.12F);
 
-        // Render live previews of Parody HUD + all HUD widgets
         ParodyHudRenderer.renderPreview(this.width, this.height);
         HudSuiteRenderer.renderForEditor(this.width, this.height);
 
-        // Top control bar
         int barW = 310, barH = 22;
         int barX = (this.width - barW) / 2, barY = 6;
         fillRect(barX - 1, barY - 1, barX + barW + 1, barY + barH + 1, 0.35F, 0.40F, 0.50F, 0.95F);
@@ -83,7 +80,6 @@ public class HudEditorScreen extends Screen {
             return;
         }
 
-        // Hit-test active widgets (top-most first)
         int hovered = -1;
         for (int i = HudSuiteRenderer.WIDGET_COUNT - 1; i >= 0; i--) {
             if (!isWidgetPresentInEditor(c, i)) continue;
@@ -121,7 +117,6 @@ public class HudEditorScreen extends Screen {
             HitJumpConfig.save();
         }
 
-        // Draw bounding frames & labels
         for (int i = 0; i < HudSuiteRenderer.WIDGET_COUNT; i++) {
             if (!isWidgetPresentInEditor(c, i)) continue;
             int[] b = HudSuiteRenderer.LAST_BOUNDS[i];
@@ -176,8 +171,13 @@ public class HudEditorScreen extends Screen {
             case HudSuiteRenderer.W_KEYSTROKES: c.keystrokesX = x; c.keystrokesY = y; break;
             case HudSuiteRenderer.W_KEYSTROKES_MOUSE: c.keystrokesMouseX = x; c.keystrokesMouseY = y; break;
             case HudSuiteRenderer.W_KEYSTROKES_SPACE: c.keystrokesSpaceX = x; c.keystrokesSpaceY = y; break;
+            case HudSuiteRenderer.W_POTIONS: c.potionHudX = x; c.potionHudY = y; break;
             case HudSuiteRenderer.W_PAPER_DOLL: c.paperDollX = x; c.paperDollY = y; break;
-            case HudSuiteRenderer.W_BEDWARS: c.bedwarsTipsX = x; c.bedwarsTipsY = y; break;
+            case HudSuiteRenderer.W_COACH_TIMERS: c.coachTimersX = x; c.coachTimersY = y; break;
+            case HudSuiteRenderer.W_COACH_MICRO: c.coachMicroX = x; c.coachMicroY = y; break;
+            case HudSuiteRenderer.W_COACH_MACRO: c.coachMacroX = x; c.coachMacroY = y; break;
+            case HudSuiteRenderer.W_COACH_NEGLECT: c.coachNeglectX = x; c.coachNeglectY = y; break;
+            case HudSuiteRenderer.W_COACH_EXPLAIN: c.coachExplainX = x; c.coachExplainY = y; break;
             case HudSuiteRenderer.W_SCOREBOARD: c.scoreboardX = x; c.scoreboardY = y; break;
             case HudSuiteRenderer.W_CHAT: c.chatHudX = x; c.chatHudY = y; break;
             case HudSuiteRenderer.W_TAB: c.tabHudX = x; c.tabHudY = y; break;
@@ -195,8 +195,13 @@ public class HudEditorScreen extends Screen {
             case HudSuiteRenderer.W_KEYSTROKES_SPACE:
                 c.keystrokesScale = clampInt(c.keystrokesScale + delta, 50, 200);
                 break;
+            case HudSuiteRenderer.W_POTIONS: c.potionHudScale = clampInt(c.potionHudScale + delta, 50, 200); break;
             case HudSuiteRenderer.W_PAPER_DOLL: c.paperDollScale = clampInt(c.paperDollScale + delta, 50, 200); break;
-            case HudSuiteRenderer.W_BEDWARS: c.bedwarsTipsScale = clampInt(c.bedwarsTipsScale + delta, 50, 200); break;
+            case HudSuiteRenderer.W_COACH_TIMERS: c.coachTimersScale = clampInt(c.coachTimersScale + delta, 50, 200); break;
+            case HudSuiteRenderer.W_COACH_MICRO: c.coachMicroScale = clampInt(c.coachMicroScale + delta, 50, 200); break;
+            case HudSuiteRenderer.W_COACH_MACRO: c.coachMacroScale = clampInt(c.coachMacroScale + delta, 50, 200); break;
+            case HudSuiteRenderer.W_COACH_NEGLECT: c.coachNeglectScale = clampInt(c.coachNeglectScale + delta, 50, 200); break;
+            case HudSuiteRenderer.W_COACH_EXPLAIN: c.coachExplainScale = clampInt(c.coachExplainScale + delta, 50, 200); break;
             case HudSuiteRenderer.W_SCOREBOARD: c.scoreboardScale = clampInt(c.scoreboardScale + delta, 50, 200); break;
             case HudSuiteRenderer.W_CHAT: c.chatHudScale = clampInt(c.chatHudScale + delta, 50, 200); break;
             case HudSuiteRenderer.W_TAB: c.tabHudScale = clampInt(c.tabHudScale + delta, 50, 200); break;
@@ -215,8 +220,13 @@ public class HudEditorScreen extends Screen {
                 break;
             case HudSuiteRenderer.W_KEYSTROKES_MOUSE: c.keystrokesShowMouse = !c.keystrokesShowMouse; break;
             case HudSuiteRenderer.W_KEYSTROKES_SPACE: c.keystrokesShowSpace = !c.keystrokesShowSpace; break;
+            case HudSuiteRenderer.W_POTIONS: c.potionHudEnabled = !c.potionHudEnabled; break;
             case HudSuiteRenderer.W_PAPER_DOLL: c.paperDollEnabled = !c.paperDollEnabled; break;
-            case HudSuiteRenderer.W_BEDWARS: c.bedwarsTipsEnabled = !c.bedwarsTipsEnabled; break;
+            case HudSuiteRenderer.W_COACH_TIMERS: c.coachTimersEnabled = !c.coachTimersEnabled; break;
+            case HudSuiteRenderer.W_COACH_MICRO: c.coachMicroEnabled = !c.coachMicroEnabled; break;
+            case HudSuiteRenderer.W_COACH_MACRO: c.coachMacroEnabled = !c.coachMacroEnabled; break;
+            case HudSuiteRenderer.W_COACH_NEGLECT: c.coachNeglectEnabled = !c.coachNeglectEnabled; break;
+            case HudSuiteRenderer.W_COACH_EXPLAIN: c.coachExplainEnabled = !c.coachExplainEnabled; break;
             case HudSuiteRenderer.W_SCOREBOARD: c.scoreboardHudEnabled = !c.scoreboardHudEnabled; break;
             case HudSuiteRenderer.W_CHAT: c.chatHudEnabled = !c.chatHudEnabled; break;
             case HudSuiteRenderer.W_TAB: c.tabHudEnabled = !c.tabHudEnabled; break;
@@ -229,14 +239,16 @@ public class HudEditorScreen extends Screen {
             case HudSuiteRenderer.W_PARODY: return c.parodyHudEnabled;
             case HudSuiteRenderer.W_FPS: return c.fpsHudEnabled;
             case HudSuiteRenderer.W_CPS: return c.cpsHudEnabled;
-            case HudSuiteRenderer.W_KEYSTROKES:
-                return c.keystrokesEnabled && (!c.keystrokesSplitPieces || c.keystrokesShowWasd);
-            case HudSuiteRenderer.W_KEYSTROKES_MOUSE:
-                return c.keystrokesEnabled && c.keystrokesShowMouse;
-            case HudSuiteRenderer.W_KEYSTROKES_SPACE:
-                return c.keystrokesEnabled && c.keystrokesShowSpace;
+            case HudSuiteRenderer.W_KEYSTROKES: return c.keystrokesEnabled && (!c.keystrokesSplitPieces || c.keystrokesShowWasd);
+            case HudSuiteRenderer.W_KEYSTROKES_MOUSE: return c.keystrokesEnabled && c.keystrokesShowMouse;
+            case HudSuiteRenderer.W_KEYSTROKES_SPACE: return c.keystrokesEnabled && c.keystrokesShowSpace;
+            case HudSuiteRenderer.W_POTIONS: return c.potionHudEnabled;
             case HudSuiteRenderer.W_PAPER_DOLL: return c.paperDollEnabled;
-            case HudSuiteRenderer.W_BEDWARS: return c.bedwarsTipsEnabled;
+            case HudSuiteRenderer.W_COACH_TIMERS: return c.bedwarsTipsEnabled && c.coachTimersEnabled;
+            case HudSuiteRenderer.W_COACH_MICRO: return c.bedwarsTipsEnabled && c.coachMicroEnabled;
+            case HudSuiteRenderer.W_COACH_MACRO: return c.bedwarsTipsEnabled && c.coachMacroEnabled;
+            case HudSuiteRenderer.W_COACH_NEGLECT: return c.bedwarsTipsEnabled && c.coachNeglectEnabled;
+            case HudSuiteRenderer.W_COACH_EXPLAIN: return c.bedwarsTipsEnabled && c.coachExplainEnabled;
             case HudSuiteRenderer.W_SCOREBOARD: return c.scoreboardHudEnabled;
             case HudSuiteRenderer.W_CHAT: return c.chatHudEnabled;
             case HudSuiteRenderer.W_TAB: return c.tabHudEnabled;
@@ -252,8 +264,13 @@ public class HudEditorScreen extends Screen {
         c.keystrokesMouseX = 6; c.keystrokesMouseY = 208;
         c.keystrokesSpaceX = 6; c.keystrokesSpaceY = 228;
         c.keystrokesScale = 100;
-        c.paperDollX = 28; c.paperDollY = 58; c.paperDollScale = 100;
-        c.bedwarsTipsX = 6; c.bedwarsTipsY = 258; c.bedwarsTipsScale = 90;
+        c.potionHudX = 6; c.potionHudY = 82; c.potionHudScale = 100;
+        c.paperDollX = 28; c.paperDollY = 18; c.paperDollScale = 100;
+        c.coachTimersX = -1; c.coachTimersY = 6; c.coachTimersScale = 95;
+        c.coachMicroX = 6; c.coachMicroY = 252; c.coachMicroScale = 95;
+        c.coachMacroX = 6; c.coachMacroY = 284; c.coachMacroScale = 90;
+        c.coachNeglectX = -1; c.coachNeglectY = 24; c.coachNeglectScale = 90;
+        c.coachExplainX = -1; c.coachExplainY = 48; c.coachExplainScale = 90;
         c.scoreboardX = -1; c.scoreboardY = 120; c.scoreboardScale = 100;
         c.chatHudX = 6; c.chatHudY = -1; c.chatHudScale = 100;
         c.tabHudX = -1; c.tabHudY = 14; c.tabHudScale = 100;
