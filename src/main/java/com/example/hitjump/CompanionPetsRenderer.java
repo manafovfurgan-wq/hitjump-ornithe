@@ -198,6 +198,10 @@ public class CompanionPetsRenderer {
         if (client == null || client.player == null) {
             return;
         }
+		HitJumpConfig cfg = HitJumpConfig.getInstance();
+        if (!cfg.petsShowFirstPerson && HitJumpMod.getPerspective(client) == 0) {
+            return;
+        }
         HitJumpConfig config = HitJumpConfig.getInstance();
         if (!config.petBunnyEnabled && !config.petDragonEnabled) {
             return;
