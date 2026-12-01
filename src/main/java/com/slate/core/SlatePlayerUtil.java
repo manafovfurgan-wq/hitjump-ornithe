@@ -49,6 +49,15 @@ public class SlatePlayerUtil {
     private static final Map<Field, Integer> prevMcInts = new HashMap<Field, Integer>();
     private static List<Field> mcIntFields = null;
 
+    // Dynamic LivingEntity jumpTicks fingerprinting (for NoJumpDelay)
+    private static Field jumpCooldownField = null;
+    private static List<Field> livingIntFields = null;
+    private static final Map<Field, Integer> prevLivingInts = new HashMap<Field, Integer>();// Dynamic Minecraft int-timer fingerprinting (works under any obfuscation)
+    private static Field attackCooldownField = null;
+    private static Field itemUseCooldownField = null;
+    private static final Map<Field, Integer> prevMcInts = new HashMap<Field, Integer>();
+    private static List<Field> mcIntFields = null;
+
     // Damage / Hurt tracking on self
     private static float lastSelfHealth = -1.0F;
     private static long lastDamageMs = 0L;
