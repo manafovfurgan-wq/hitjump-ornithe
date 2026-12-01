@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.slate.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "client": [
+    "SlateMinecraftMixin",
+    "SlateGameRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
