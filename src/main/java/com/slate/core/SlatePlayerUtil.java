@@ -52,11 +52,7 @@ public class SlatePlayerUtil {
     // Dynamic LivingEntity jumpTicks fingerprinting (for NoJumpDelay)
     private static Field jumpCooldownField = null;
     private static List<Field> livingIntFields = null;
-    private static final Map<Field, Integer> prevLivingInts = new HashMap<Field, Integer>();// Dynamic Minecraft int-timer fingerprinting (works under any obfuscation)
-    private static Field attackCooldownField = null;
-    private static Field itemUseCooldownField = null;
-    private static final Map<Field, Integer> prevMcInts = new HashMap<Field, Integer>();
-    private static List<Field> mcIntFields = null;
+    private static final Map<Field, Integer> prevLivingInts = new HashMap<Field, Integer>();
 
     // Damage / Hurt tracking on self
     private static float lastSelfHealth = -1.0F;
@@ -143,7 +139,7 @@ public class SlatePlayerUtil {
         }
     }
 
-    // ---------- Minecraft Timer Helpers (NoHitDelay / FastPlace) ----------
+    // ---------- Minecraft Timer Helpers (NoHitDelay / FastPlace / NoJumpDelay) ----------
 
     public static void capAttackCooldown(Minecraft mc, int maxTicks) {
         if (mc == null || attackCooldownField == null) return;
@@ -173,45 +169,6 @@ public class SlatePlayerUtil {
                 jumpCooldownField.setInt(mc.player, maxTicks);
             }
         } catch (Throwable ignored) {}
-    }
-
-    private static void fingerprintJumpTimer(Minecraft mc) {
-        if (mc == null || mc.player == null || jumpCooldownField != null) return;
-        if (livingIntFields == null) {
-            livingIntFields = new ArrayList<Field>();
-            Class<?> c = mc.player.getClass();
-            while (c != null && c != Object.class && !c.getName().startsWith("java.")) {
-                Class<?> sup = c.getSuperclass();
-                if (sup == null || sup == Object.class) break; // Stop above Entity root
-                for (Field f : c.getDeclaredFields()) {
-                    if (!Modifier.isStatic(f.getModifiers()) && !Modifier.isFinal(f.getModifiers()) && f.getType() == int.class) {
-                        f.setAccessible(true);
-                        livingIntFields.add(f);
-                        String fn = f.getName().toLowerCase();
-                        if (fn.equals("jumpticks") || fn.equals("jumpcooldown") || fn.equals("jumpingcooldown")) {
-                            jumpCooldownField = f;
-                        }
-                    }
-                }
-                c = sup;
-            }
-        }
-        if (jumpCooldownField != null) return;
-
-        boolean spaceDown = isPhysicalKeyDown(mc, DEF_JUMP);
-        for (int i = 0; i < livingIntFields.size(); i++) {
-            Field f = livingIntFields.get(i);
-            try {
-                int val = f.getInt(mc.player);
-                Integer prevObj = prevLivingInts.get(f);
-                int prev = (prevObj != null) ? prevObj.intValue() : val;
-                if (spaceDown && prev <= 1 && val == 10) {
-                    jumpCooldownField = f;
-                    return;
-                }
-                prevLivingInts.put(f, Integer.valueOf(val));
-            } catch (Throwable ignored) {}
-        }
     }
 
     // ---------- Rotation, Ground & Weapon Checks ----------
@@ -354,6 +311,45 @@ public class SlatePlayerUtil {
         }
     }
 
+    private static void fingerprintJumpTimer(Minecraft mc) {
+        if (mc == null || mc.player == null || jumpCooldownField != null) return;
+        if (livingIntFields == null) {
+            livingIntFields = new ArrayList<Field>();
+            Class<?> c = mc.player.getClass();
+            while (c != null && c != Object.class && !c.getName().startsWith("java.")) {
+                Class<?> sup = c.getSuperclass();
+                if (sup == null || sup == Object.class) break;
+                for (Field f : c.getDeclaredFields()) {
+                    if (!Modifier.isStatic(f.getModifiers()) && !Modifier.isFinal(f.getModifiers()) && f.getType() == int.class) {
+                        f.setAccessible(true);
+                        livingIntFields.add(f);
+                        String fn = f.getName().toLowerCase();
+                        if (fn.equals("jumpticks") || fn.equals("jumpcooldown") || fn.equals("jumpingcooldown")) {
+                            jumpCooldownField = f;
+                        }
+                    }
+                }
+                c = sup;
+            }
+        }
+        if (jumpCooldownField != null) return;
+
+        boolean spaceDown = isPhysicalKeyDown(mc, DEF_JUMP);
+        for (int i = 0; i < livingIntFields.size(); i++) {
+            Field f = livingIntFields.get(i);
+            try {
+                int val = f.getInt(mc.player);
+                Integer prevObj = prevLivingInts.get(f);
+                int prev = (prevObj != null) ? prevObj.intValue() : val;
+                if (spaceDown && prev <= 1 && val == 10) {
+                    jumpCooldownField = f;
+                    return;
+                }
+                prevLivingInts.put(f, Integer.valueOf(val));
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void ensureKeys(Minecraft mc) {
         if (keysSearched || mc == null) return;
         keysSearched = true;
@@ -366,7 +362,6 @@ public class SlatePlayerUtil {
                 Object opts = f.get(mc);
                 if (opts == null) continue;
 
-                // Identify KeyBinding type: appears 12+ times as instance fields on GameOptions
                 Map<Class<?>, List<Field>> typeCounts = new HashMap<Class<?>, List<Field>>();
                 for (Field of : opts.getClass().getDeclaredFields()) {
                     if (Modifier.isStatic(of.getModifiers()) || of.getType().isPrimitive() || of.getType().isArray()) continue;
@@ -428,7 +423,6 @@ public class SlatePlayerUtil {
         if (playerFieldsSearched || player == null) return;
         playerFieldsSearched = true;
         try {
-            // Find Entity root class
             Class<?> cls = player.getClass();
             Class<?> entityRoot = cls;
             while (cls != null && cls != Object.class && !cls.getName().startsWith("java.")) {
@@ -436,7 +430,6 @@ public class SlatePlayerUtil {
                 cls = cls.getSuperclass();
             }
 
-            // First check explicit names, then fall back to exact 1.8.9 Entity layout
             Field[] fields = entityRoot.getDeclaredFields();
             int doubleSeen = 0;
             List<Field> floatsAfterMotion = new ArrayList<Field>();
@@ -468,7 +461,6 @@ public class SlatePlayerUtil {
                 prevPitchField = floatsAfterMotion.get(3);
             }
 
-            // Locate setSprinting(boolean) and isSneaking()
             for (Method m : player.getClass().getMethods()) {
                 String mn = m.getName().toLowerCase();
                 Class<?>[] p = m.getParameterTypes();
