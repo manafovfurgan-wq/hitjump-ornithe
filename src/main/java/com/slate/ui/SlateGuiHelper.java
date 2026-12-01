@@ -157,4 +157,10 @@ public class SlateGuiHelper {
         int trackRgb = SlateTheme.blendRgb(offRgb, accentRgb, anim01);
         SlateGlState.drawRoundedRect(x, y, w, h, 5.5D, 0xEE000000 | trackRgb);
         double knobX = x + 1.5D + anim01 * (w - 11.0D);
-        SlateGlState.drawRoundedRect(knobX, y + 1.
+        SlateGlState.drawRoundedRect(knobX, y + 1.5D, 8.0D, 8.0D, 4.0D, 0xFFFFFFFF);
+    }
+
+    public static boolean isInside(int mx, int my, double x, double y, double w, double h) {
+        return mx >= x && mx <= x + w && my >= y && my <= y + h;
+    }
+}
