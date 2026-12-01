@@ -10,6 +10,11 @@ import com.slate.module.combat.AutoClickerModule;
 import com.slate.module.combat.HitJumpModule;
 import com.slate.module.combat.InstantWTapModule;
 import com.slate.module.combat.NoHitDelayModule;
+import com.slate.module.movement.GodPlaceModule;
+import com.slate.module.movement.InvWalkModule;
+import com.slate.module.movement.NoJumpDelayModule;
+import com.slate.module.movement.ScrollLockModule;
+import com.slate.module.movement.ToggleSprintModule;
 import com.slate.module.visuals.AnimationsCameraModule;
 import com.slate.module.visuals.BlockOverlayModule;
 import com.slate.module.visuals.CosmeticsModule;
@@ -48,6 +53,13 @@ public class SlateMod implements ClientModInitializer {
         client.registerModule(new InstantWTapModule());
         client.registerModule(new AutoClickerModule());
         client.registerModule(new AimAssistModule());
+
+        // Wave 4 Batch 2 — Movement & Building Suite
+        client.registerModule(new NoJumpDelayModule());
+        client.registerModule(new InvWalkModule());
+        client.registerModule(new ToggleSprintModule());
+        client.registerModule(new ScrollLockModule());
+        client.registerModule(new GodPlaceModule());
 
         // Wave 3 — Complete Visuals & Render Suite
         client.registerModule(new Esp2DModule());
