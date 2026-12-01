@@ -55,6 +55,7 @@ public class SlateHooks {
 
     public static void onClientTick(Minecraft client) {
         if (client == null) return;
+        SlatePlayerUtil.updateTickState(client);
         LocalNicker.get().refreshRealName(client);
         SlateInput.pollClientHotkeys(client);
         SlateClient.get().onClientTick(client);
