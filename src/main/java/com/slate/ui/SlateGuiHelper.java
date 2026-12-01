@@ -19,6 +19,39 @@ public class SlateGuiHelper {
     private static Method trDrawPlainMethod = null;  // (String, int, int, int) -> int
     private static Method trWidthMethod = null;      // (String) -> int
 
+    private static boolean mcTrFieldSearched = false;
+    private static java.lang.reflect.Field mcTrField = null;
+
+    public static Object getTextRenderer(Minecraft mc) {
+        if (mc == null) return null;
+        if (!mcTrFieldSearched) {
+            mcTrFieldSearched = true;
+            try {
+                for (java.lang.reflect.Field f : mc.getClass().getDeclaredFields()) {
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                    String tn = f.getType().getName();
+                    if (tn.startsWith("java.") || tn.startsWith("org.") || tn.startsWith("com.google.")) continue;
+                    f.setAccessible(true);
+                    Object val = f.get(mc);
+                    if (val == null) continue;
+                    for (Method m : val.getClass().getMethods()) {
+                        Class<?>[] p = m.getParameterTypes();
+                        if (p.length == 5 && p[0] == String.class && p[1] == float.class && p[2] == float.class
+                                && p[3] == int.class && p[4] == boolean.class && m.getReturnType() == int.class) {
+                            mcTrField = f;
+                            break;
+                        }
+                    }
+                    if (mcTrField != null) break;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (mcTrField != null) {
+            try { return mcTrField.get(mc); } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
     public static void openScreen(Minecraft mc, Screen screen) {
         if (mc == null) return;
         if (!openScreenSearched) {
