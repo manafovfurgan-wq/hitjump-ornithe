@@ -5,6 +5,11 @@ import com.slate.core.SlateInput;
 import com.slate.core.SlateRenderBridge;
 import com.slate.manager.MacroManager;
 import com.slate.manager.ProfileManager;
+import com.slate.module.combat.AimAssistModule;
+import com.slate.module.combat.AutoClickerModule;
+import com.slate.module.combat.HitJumpModule;
+import com.slate.module.combat.InstantWTapModule;
+import com.slate.module.combat.NoHitDelayModule;
 import com.slate.module.visuals.AnimationsCameraModule;
 import com.slate.module.visuals.BlockOverlayModule;
 import com.slate.module.visuals.CosmeticsModule;
@@ -36,6 +41,13 @@ public class SlateMod implements ClientModInitializer {
 
         SlateClient client = SlateClient.get();
         client.init();
+
+        // Wave 4 Batch 1 — Combat Suite
+        client.registerModule(new HitJumpModule());
+        client.registerModule(new NoHitDelayModule());
+        client.registerModule(new InstantWTapModule());
+        client.registerModule(new AutoClickerModule());
+        client.registerModule(new AimAssistModule());
 
         // Wave 3 — Complete Visuals & Render Suite
         client.registerModule(new Esp2DModule());
