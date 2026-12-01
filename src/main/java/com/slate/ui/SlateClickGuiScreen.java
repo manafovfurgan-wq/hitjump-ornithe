@@ -80,6 +80,7 @@ public class SlateClickGuiScreen extends Screen {
     public void onClose() { onGuiClosedCleanup(); }
 
     private void onGuiClosedCleanup() {
+        textInputCurrentlyFocused = false;
         Keyboard.enableRepeatEvents(false);
         for (int i = 0; i < WINDOWS.size(); i++) {
             WINDOWS.get(i).saveLayout();
@@ -175,6 +176,7 @@ public class SlateClickGuiScreen extends Screen {
         }
 
         this.hoverShortTooltip = null;
+        textInputCurrentlyFocused = (this.focusedInputId != null);
 
         SlateGlState.push2D();
         try {
