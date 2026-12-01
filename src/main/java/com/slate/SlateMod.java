@@ -5,9 +5,13 @@ import com.slate.core.SlateInput;
 import com.slate.core.SlateRenderBridge;
 import com.slate.manager.MacroManager;
 import com.slate.manager.ProfileManager;
+import com.slate.module.visuals.BlockOverlayModule;
 import com.slate.module.visuals.Esp2DModule;
 import com.slate.module.visuals.HitboxModule;
 import com.slate.module.visuals.InvisibleHitboxModule;
+import com.slate.module.visuals.NametagsModule;
+import com.slate.module.visuals.TeammateLocatorModule;
+import com.slate.module.visuals.TrajectoriesModule;
 import com.slate.ui.SlateClickGuiScreen;
 import com.slate.ui.SlateGuiHelper;
 import net.fabricmc.api.ClientModInitializer;
@@ -28,10 +32,14 @@ public class SlateMod implements ClientModInitializer {
         SlateClient client = SlateClient.get();
         client.init();
 
-        // Wave 3 Batch 1 — Visuals
+        // Wave 3 — Visuals & Render
         client.registerModule(new Esp2DModule());
         client.registerModule(new HitboxModule());
         client.registerModule(new InvisibleHitboxModule());
+        client.registerModule(new BlockOverlayModule());
+        client.registerModule(new NametagsModule());
+        client.registerModule(new TeammateLocatorModule());
+        client.registerModule(new TrajectoriesModule());
 
         MacroManager.get().init();
         ProfileManager.get().init();
