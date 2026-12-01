@@ -51,6 +51,7 @@ public class SlateRenderBridge {
         Minecraft mc = cachedClient;
         if (mc == null || mc.player == null || mc.world == null) return;
         double[] cam = getInterpolatedPlayerPos(mc.player, tickDelta);
+        com.slate.render.SlateWorldUtil.captureFrame(mc, tickDelta, cam[0], cam[1], cam[2]);
         SlateHooks.onRenderWorld(mc, tickDelta, cam[0], cam[1], cam[2]);
     }
 
