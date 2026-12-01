@@ -5,6 +5,9 @@ import com.slate.core.SlateInput;
 import com.slate.core.SlateRenderBridge;
 import com.slate.manager.MacroManager;
 import com.slate.manager.ProfileManager;
+import com.slate.module.visuals.Esp2DModule;
+import com.slate.module.visuals.HitboxModule;
+import com.slate.module.visuals.InvisibleHitboxModule;
 import com.slate.ui.SlateClickGuiScreen;
 import com.slate.ui.SlateGuiHelper;
 import net.fabricmc.api.ClientModInitializer;
@@ -21,7 +24,15 @@ public class SlateMod implements ClientModInitializer {
     public static void bootstrap() {
         if (booted) return;
         booted = true;
-        SlateClient.get().init();
+
+        SlateClient client = SlateClient.get();
+        client.init();
+
+        // Wave 3 Batch 1 — Visuals
+        client.registerModule(new Esp2DModule());
+        client.registerModule(new HitboxModule());
+        client.registerModule(new InvisibleHitboxModule());
+
         MacroManager.get().init();
         ProfileManager.get().init();
 
