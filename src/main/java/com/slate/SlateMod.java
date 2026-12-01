@@ -5,12 +5,17 @@ import com.slate.core.SlateInput;
 import com.slate.core.SlateRenderBridge;
 import com.slate.manager.MacroManager;
 import com.slate.manager.ProfileManager;
+import com.slate.module.visuals.AnimationsCameraModule;
 import com.slate.module.visuals.BlockOverlayModule;
+import com.slate.module.visuals.CosmeticsModule;
 import com.slate.module.visuals.Esp2DModule;
+import com.slate.module.visuals.FullbrightModule;
+import com.slate.module.visuals.HitColorModule;
 import com.slate.module.visuals.HitboxModule;
 import com.slate.module.visuals.InvisibleHitboxModule;
 import com.slate.module.visuals.NametagsModule;
 import com.slate.module.visuals.TeammateLocatorModule;
+import com.slate.module.visuals.TimeWeatherModule;
 import com.slate.module.visuals.TrajectoriesModule;
 import com.slate.ui.SlateClickGuiScreen;
 import com.slate.ui.SlateGuiHelper;
@@ -32,7 +37,7 @@ public class SlateMod implements ClientModInitializer {
         SlateClient client = SlateClient.get();
         client.init();
 
-        // Wave 3 — Visuals & Render
+        // Wave 3 — Complete Visuals & Render Suite
         client.registerModule(new Esp2DModule());
         client.registerModule(new HitboxModule());
         client.registerModule(new InvisibleHitboxModule());
@@ -40,6 +45,11 @@ public class SlateMod implements ClientModInitializer {
         client.registerModule(new NametagsModule());
         client.registerModule(new TeammateLocatorModule());
         client.registerModule(new TrajectoriesModule());
+        client.registerModule(new FullbrightModule());
+        client.registerModule(new TimeWeatherModule());
+        client.registerModule(new HitColorModule());
+        client.registerModule(new AnimationsCameraModule());
+        client.registerModule(new CosmeticsModule());
 
         MacroManager.get().init();
         ProfileManager.get().init();
