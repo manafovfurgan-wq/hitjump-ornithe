@@ -13,6 +13,10 @@ import com.slate.module.combat.NoHitDelayModule;
 import com.slate.module.hud.CpsModule;
 import com.slate.module.hud.FpsModule;
 import com.slate.module.hud.KeystrokesModule;
+import com.slate.module.hud.PaperDollModule;
+import com.slate.module.hud.ParodyHudModule;
+import com.slate.module.hud.PotionHudModule;
+import com.slate.module.hud.ScoreboardModule;
 import com.slate.module.movement.GodPlaceModule;
 import com.slate.module.movement.InvWalkModule;
 import com.slate.module.movement.NoJumpDelayModule;
@@ -78,10 +82,14 @@ public class SlateMod implements ClientModInitializer {
         client.registerModule(new AnimationsCameraModule());
         client.registerModule(new CosmeticsModule());
 
-        // Wave 5 Batch 1 — Modular HUD Suite
+        // Modular HUD Suite
         client.registerModule(new FpsModule());
         client.registerModule(new CpsModule());
         client.registerModule(new KeystrokesModule());
+        client.registerModule(new PotionHudModule());
+        client.registerModule(new PaperDollModule());
+        client.registerModule(new ParodyHudModule());
+        client.registerModule(new ScoreboardModule());
 
         MacroManager.get().init();
         ProfileManager.get().init();
