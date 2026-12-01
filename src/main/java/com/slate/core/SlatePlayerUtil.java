@@ -72,6 +72,7 @@ public class SlatePlayerUtil {
         ensureKeys(mc);
         ensurePlayerFields(mc.player);
         fingerprintMcTimers(mc);
+        fingerprintJumpTimer(mc);
 
         float hp = SlateWorldUtil.getEntityHealth(mc.player);
         if (hp >= 0.0F) {
@@ -162,6 +163,55 @@ public class SlatePlayerUtil {
                 itemUseCooldownField.setInt(mc, maxTicks);
             }
         } catch (Throwable ignored) {}
+    }
+
+    public static void capJumpDelay(Minecraft mc, int maxTicks) {
+        if (mc == null || mc.player == null || jumpCooldownField == null) return;
+        try {
+            int cur = jumpCooldownField.getInt(mc.player);
+            if (cur > maxTicks && cur <= 12) {
+                jumpCooldownField.setInt(mc.player, maxTicks);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void fingerprintJumpTimer(Minecraft mc) {
+        if (mc == null || mc.player == null || jumpCooldownField != null) return;
+        if (livingIntFields == null) {
+            livingIntFields = new ArrayList<Field>();
+            Class<?> c = mc.player.getClass();
+            while (c != null && c != Object.class && !c.getName().startsWith("java.")) {
+                Class<?> sup = c.getSuperclass();
+                if (sup == null || sup == Object.class) break; // Stop above Entity root
+                for (Field f : c.getDeclaredFields()) {
+                    if (!Modifier.isStatic(f.getModifiers()) && !Modifier.isFinal(f.getModifiers()) && f.getType() == int.class) {
+                        f.setAccessible(true);
+                        livingIntFields.add(f);
+                        String fn = f.getName().toLowerCase();
+                        if (fn.equals("jumpticks") || fn.equals("jumpcooldown") || fn.equals("jumpingcooldown")) {
+                            jumpCooldownField = f;
+                        }
+                    }
+                }
+                c = sup;
+            }
+        }
+        if (jumpCooldownField != null) return;
+
+        boolean spaceDown = isPhysicalKeyDown(mc, DEF_JUMP);
+        for (int i = 0; i < livingIntFields.size(); i++) {
+            Field f = livingIntFields.get(i);
+            try {
+                int val = f.getInt(mc.player);
+                Integer prevObj = prevLivingInts.get(f);
+                int prev = (prevObj != null) ? prevObj.intValue() : val;
+                if (spaceDown && prev <= 1 && val == 10) {
+                    jumpCooldownField = f;
+                    return;
+                }
+                prevLivingInts.put(f, Integer.valueOf(val));
+            } catch (Throwable ignored) {}
+        }
     }
 
     // ---------- Rotation, Ground & Weapon Checks ----------
