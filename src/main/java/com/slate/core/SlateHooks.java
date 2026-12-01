@@ -63,6 +63,7 @@ public class SlateHooks {
 
     public static void onRenderHud(Minecraft client, int screenW, int screenH, float tickDelta) {
         if (client == null || client.player == null) return;
+        com.slate.hud.SlateHudRenderer.onRenderFrame();
         SlateGlState.push2D();
         try {
             SlateClient.get().onRender2D(client, screenW, screenH, tickDelta);
