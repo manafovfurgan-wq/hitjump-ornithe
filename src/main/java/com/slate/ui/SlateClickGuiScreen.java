@@ -21,6 +21,11 @@ import java.util.List;
 public class SlateClickGuiScreen extends Screen {
     private static final List<SlateWindow> WINDOWS = new ArrayList<SlateWindow>();
     private static boolean windowsCreated = false;
+    private static boolean textInputCurrentlyFocused = false;
+
+    public static boolean isTextFocused() {
+        return textInputCurrentlyFocused;
+    }
 
     private float openProgress = 0.0F;
     private boolean wasLeftDown = false;
