@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "id": "hitjump",
-  "version": "7.0+mc1.8.9",
-  "name": "Skill Issue+ v7.0",
-  "description": "1.8.9 PvP, Clever Bedwars AI Coach, Focus Arrows, Hitbox Auras, Visuals, Pets, Local Nicker, Glow, and Modular HUD suite.",
-  "authors": ["Thewier"],
+  "id": "slate",
+  "version": "1.0.0+1.8.9",
+  "name": "Slate.gg",
+  "description": "Slate.gg — Modern 1.8.9 PvP, Visuals, HUD & Bedwars Coach client.",
+  "authors": ["Furgan Manafov"],
   "icon": "assets/hitjump/icon.png",
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.example.hitjump.HitJumpMod"
+      "com.slate.SlateMod"
     ]
   },
   "mixins": [
-    "hitjump.mixins.json"
+    "slate.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.14.0",
