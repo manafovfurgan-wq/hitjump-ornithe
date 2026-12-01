@@ -10,6 +10,9 @@ import com.slate.module.combat.AutoClickerModule;
 import com.slate.module.combat.HitJumpModule;
 import com.slate.module.combat.InstantWTapModule;
 import com.slate.module.combat.NoHitDelayModule;
+import com.slate.module.hud.CpsModule;
+import com.slate.module.hud.FpsModule;
+import com.slate.module.hud.KeystrokesModule;
 import com.slate.module.movement.GodPlaceModule;
 import com.slate.module.movement.InvWalkModule;
 import com.slate.module.movement.NoJumpDelayModule;
@@ -47,21 +50,21 @@ public class SlateMod implements ClientModInitializer {
         SlateClient client = SlateClient.get();
         client.init();
 
-        // Wave 4 Batch 1 — Combat Suite
+        // Combat
         client.registerModule(new HitJumpModule());
         client.registerModule(new NoHitDelayModule());
         client.registerModule(new InstantWTapModule());
         client.registerModule(new AutoClickerModule());
         client.registerModule(new AimAssistModule());
 
-        // Wave 4 Batch 2 — Movement & Building Suite
+        // Movement & Building
         client.registerModule(new NoJumpDelayModule());
         client.registerModule(new InvWalkModule());
         client.registerModule(new ToggleSprintModule());
         client.registerModule(new ScrollLockModule());
         client.registerModule(new GodPlaceModule());
 
-        // Wave 3 — Complete Visuals & Render Suite
+        // Visuals & Render
         client.registerModule(new Esp2DModule());
         client.registerModule(new HitboxModule());
         client.registerModule(new InvisibleHitboxModule());
@@ -74,6 +77,11 @@ public class SlateMod implements ClientModInitializer {
         client.registerModule(new HitColorModule());
         client.registerModule(new AnimationsCameraModule());
         client.registerModule(new CosmeticsModule());
+
+        // Wave 5 Batch 1 — Modular HUD Suite
+        client.registerModule(new FpsModule());
+        client.registerModule(new CpsModule());
+        client.registerModule(new KeystrokesModule());
 
         MacroManager.get().init();
         ProfileManager.get().init();
