@@ -351,6 +351,15 @@ public class SlateClickGuiScreen extends Screen {
         SlateGlState.drawRect(x + 4, y + 3, w - 8, 1, SlateTheme.border(alpha));
         y += 9;
 
+        // Direct HUD Layout Editor launcher
+        if (drawHubRow(x, y, w, "HUD Editor", "[]", false, 0x26C6DA, mx, my, allow, alpha)) {
+            onGuiClosedCleanup();
+            Minecraft mc = SlateRenderBridge.cachedClient;
+            if (mc != null) SlateGuiHelper.openScreen(mc, new com.slate.hud.HudEditorScreen());
+            return y + 20;
+        }
+        y += 19;
+
         // Management windows
         String[][] mgmt = {
                 {"profiles", "Profiles"},
