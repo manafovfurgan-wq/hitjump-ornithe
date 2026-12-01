@@ -25,7 +25,7 @@ public class SlateClient {
     public boolean uiBackgroundBlur = true;
     public int uiBlurRadius = 8;         // 2..16
     public int uiAccentRgb = 0x2DD4BF;   // Signature Slate Teal
-    public int menuKeyCode = 54;         // LWJGL KEY_RSHIFT
+    public int menuKeyCode = 25;         // LWJGL KEY_P
     public boolean rememberMenuPos = true;
 
     // Global HUD Subtle Panel & Glow Defaults
