@@ -1,10 +1,13 @@
 package com.slate;
 
+import com.slate.coach.CoachAnalytics;
 import com.slate.core.SlateClient;
 import com.slate.core.SlateInput;
 import com.slate.core.SlateRenderBridge;
 import com.slate.manager.MacroManager;
 import com.slate.manager.ProfileManager;
+import com.slate.module.coach.BedwarsCoachModule;
+import com.slate.module.coach.FocusArrowsModule;
 import com.slate.module.combat.AimAssistModule;
 import com.slate.module.combat.AutoClickerModule;
 import com.slate.module.combat.HitJumpModule;
@@ -91,6 +94,11 @@ public class SlateMod implements ClientModInitializer {
         client.registerModule(new ParodyHudModule());
         client.registerModule(new ScoreboardModule());
 
+        // Bedwars Coach 2.0 & Focus Arrows
+        client.registerModule(new BedwarsCoachModule());
+        client.registerModule(new FocusArrowsModule());
+
+        CoachAnalytics.get().init();
         MacroManager.get().init();
         ProfileManager.get().init();
 
